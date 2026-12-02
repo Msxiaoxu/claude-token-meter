@@ -35,7 +35,7 @@ Claude 按 **API 请求**计费，不按消息。一条消息通常触发许多�
 ## 单位
 
 1. **Token。** 基准事实，读自 API 自己的用量报告。
-2. **API 等价美元。** 来自 `lib/pricing.ts` 的标价，用 Claude Code 2.1.321 自己的公式：
+2. **API 等价美元。** 来自 `lib/pricing.ts` 的标价，用 Claude Code 2.1.321 自己的公式（内部一律按美元算，显示时由 `lib/money.ts` 按固定汇率折成人民币；用哪张价目表由 `lib/plan.ts` 决定：DeepSeek Flash、DeepSeek Pro 或 Claude 原价）：
    - API 没有按寿命拆分的写入按 5 分钟价计费；
    - `inference_geo: "us"` 贵 10%；
    - 每次网络搜索 $0.01。
