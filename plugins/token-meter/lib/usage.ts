@@ -1,10 +1,13 @@
 // The pure core of the usage meter: token arithmetic, cost, the per-message
 // attribution rule, cold-cache detection, plan-limit deltas and formatting.
 //
-// No imports, no Node, no DOM: the Claude Code mod (a hooks module that runs
-// in an environment of its own) and the Node CLI both import this file, so
-// keep it to plain TypeScript that Node can run with type stripping (no
-// enums, no namespaces, no parameter properties).
+// No Node, no DOM: the Claude Code mod (a hooks module that runs in an
+// environment of its own) and the Node CLI both import this file, so keep it to
+// plain TypeScript that Node can run with type stripping (no enums, no
+// namespaces, no parameter properties). `money.ts` is the one thing it pulls
+// in: the formatters and the one exchange rate.
+
+import { toCny } from './money.ts'
 
 /** Token counts of one API request, or a sum of requests, split the way they are priced. */
 export type Tokens = {
@@ -747,7 +750,7 @@ export function limitDeltas(before: readonly LimitReading[], after: readonly Lim
 
 // ---------------------------------------------------------------- formatting
 
-export { fmtMoney, fmtMoneyFixed, toCny } from './money.ts'
+export { fmtMoney, fmtMoneyFixed, fmtMillion, toCny } from './money.ts'
 
 export function fmtTokens(t: number): string {
   if (!Number.isFinite(t) || t <= 0) return '0'

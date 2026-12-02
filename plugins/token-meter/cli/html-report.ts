@@ -7,9 +7,9 @@
 
 import type { ParsedTranscript } from '../lib/transcript.ts'
 import type { ExchangeReport, SessionReport, Ttl } from '../lib/usage.ts'
-import { estimateNext, fmtDuration, fmtTokens, fmtMoney, promptTokens } from '../lib/usage.ts'
+import { estimateNext, fmtDuration, fmtMillion, fmtMoney, fmtTokens, promptTokens } from '../lib/usage.ts'
 import { modelLabel, PRICES_AS_OF } from '../lib/pricing.ts'
-import { activePlan, priceActive } from '../lib/plan.ts'
+import { activePlan, planName, priceActive } from '../lib/plan.ts'
 import { RATE_NOTE, toCny } from '../lib/money.ts'
 import type { SessionFile } from './sessions.ts'
 import { projectName } from './sessions.ts'
@@ -162,10 +162,11 @@ export function htmlReport(input: HtmlInput): string {
   const maxTotal = Math.max(...reps.map(r => r.total.usd), 0.0001)
   const mainTtl = report.mainTtl ?? ttl
   // Which table the figures came from, said on the page itself.
+  const plan = activePlan()
   const priceWords =
-    activePlan() === 'claude'
-      ? ` Anthropic API 标价（${PRICES_AS_OF}）`
-      : ` DeepSeek 官方价（忙时翻倍，缓存命中与未命中分档）`
+    plan === 'claude'
+      ? ` Anthropic 官方标价（${PRICES_AS_OF}）`
+      : ` DeepSeek 官方价（${planName(plan)}，忙时翻倍，缓存命中与未命中分档）`
   const next = estimateNext(report.lastMain, input.generatedAt, mainTtl, priceActive, parsed.compactedAt)
   const data = reps.map(r => {
     // The conversation's lapses (its first request, mid-turn) with their own figure; agents' apart.
@@ -227,6 +228,7 @@ export function htmlReport(input: HtmlInput): string {
   <td class="nowrap ${c.cls}">${c.icon} ${esc(c.text)}</td>
   <td class="num">${esc(fmtMoney(r.you.usd))}</td>
   <td class="num">${r.estimatedRequests ? '≈' : ''}${esc(fmtMoney(r.claude.usd))}</td>
+  <td class="num muted">${esc(fmtMillion(promptTokens(r.total.tokens) + r.total.tokens.output))}</td>
   <td class="num strong">${r.estimatedRequests ? '≈' : ''}${esc(fmtMoney(r.total.usd))}</td>
   <td class="barcell"><div class="seg" style="width:${wTotal.toFixed(2)}%"><span class="b1" style="flex-basis:${wTotal > 0 ? ((wYou / wTotal) * 100).toFixed(2) : 0}%"></span><span class="b2"></span></div></td>
   <td class="nowrap">${r.claude.mainRequests}${extra.length ? ` + ${esc(extra.join(' + '))}` : ''}</td>
@@ -340,7 +342,7 @@ code { font-size: 12px; }
   <h2>每条消息</h2>
   <div class="card tablewrap">
     <table>
-      <thead><tr><th class="num">#</th><th>时间</th><th class="num">间隔</th><th>缓存</th><th class="num">你</th><th class="num">Claude</th><th class="num">合计</th><th>拆分</th><th>请求</th><th>消息</th></tr></thead>
+      <thead><tr><th class="num">#</th><th>时间</th><th class="num">间隔</th><th>缓存</th><th class="num">你</th><th class="num">Claude</th><th class="num">tokens</th><th class="num">合计</th><th>拆分</th><th>请求</th><th>消息</th></tr></thead>
       <tbody>
 ${rows}
       </tbody>
@@ -353,7 +355,7 @@ ${rows}
     <p><b>Claude</b> 是 Claude 为回答所做的一切：思考与写作、每一次工具往返（每次都重发对话）、子代理和工作流代理、顾问。</p>
     <p><b>冷启动（▲）</b>：提示缓存在每次请求后会把对话保留一段时间（这里是 ${esc(ttlWords(mainTtl))}）。超过这段时间才回来，或改动了对话前部，下一次请求就会把整个对话按缓存写入价重新写入，而不是低得多的缓存读取价。</p>
     ${parsed.estimatedOutputs ? `<p><b>≈</b> 标记包含估算输出的数字：${parsed.estimatedOutputs} 次请求在转录中只有部分输出计数（多为 Claude Code 2.1.219 至 2.1.293 下的代理）。估算来自它们写出的文本，可能偏低，因为思考内容不在文件里。</p>` : ''}
-    <p><b>人民币</b>是按${esc(priceWords)}应用于转录中的 token 数，按 ${esc(RATE_NOTE)} 折算。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：限额如何映射到 token 未公开。</p>
+    <p><b>人民币</b>是按${esc(priceWords)}应用于转录中的 token 数（DeepSeek 价本身就是官方人民币价；Claude 标价按 ${esc(RATE_NOTE)} 折算）。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：限额如何映射到 token 未公开。</p>
   </div>
   <p class="muted">由 token-meter 生成于 ${esc(new Date(input.generatedAt).toLocaleString('zh-CN'))}，来源 ${esc(file.path)}。</p>
 </main>

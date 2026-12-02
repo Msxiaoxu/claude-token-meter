@@ -13,7 +13,9 @@ import {
   analyzeSession,
   estimateNext,
   fmtDuration,
+  fmtMillion,
   fmtTokens,
+  toCny,
   fmtMoney,
   judgeRequest,
   limitDeltas,
@@ -704,6 +706,9 @@ describe('formatting', () => {
     assert.equal(fmtMoney(0.31), '¥2.08')
     assert.equal(fmtMoney(12.4), '¥83.2')
     assert.equal(fmtMoney(1234), '¥8,280')
+    assert.equal(fmtMillion(1_920_000), '1.92M')
+    assert.equal(fmtMillion(850), '<0.01M')
+    assert.equal(fmtMillion(12_400_000), '12.4M')
     assert.equal(fmtTokens(950), '950')
     assert.equal(fmtTokens(12_345), '12k')
     assert.equal(fmtTokens(1_420_000), '1.42M')
@@ -1169,18 +1174,22 @@ describe('DeepSeek prices', () => {
   })
 
   test('flash and pro charge hit, miss and output separately, doubled at peak', () => {
+    // DeepSeek's page prints yuan; the card holds them at that value, so the
+    // pane shows exactly 0.02 / 1 / 4 after converting back for display.
     const off = deepseekRates('flash', offAt)
-    assert.equal(off.cacheRead, 0.003)
-    assert.equal(off.input, 0.15)
-    assert.equal(off.output, 0.6)
+    assert.equal(off.cacheRead.toFixed(9), (0.02 / 6.71).toFixed(9))
+    assert.equal(off.input.toFixed(9), (1 / 6.71).toFixed(9))
+    assert.equal(off.output.toFixed(9), (4 / 6.71).toFixed(9))
+    assert.equal(toCny(off.input).toFixed(4), '1.0000')
+    assert.equal(toCny(off.output).toFixed(4), '4.0000')
     const on = deepseekRates('flash', peakAt)
-    assert.equal(on.cacheRead, 0.006)
-    assert.equal(on.input, 0.3)
-    assert.equal(on.output, 1.2)
+    assert.equal(toCny(on.cacheRead).toFixed(4), '0.0400')
+    assert.equal(toCny(on.input).toFixed(4), '2.0000')
+    assert.equal(toCny(on.output).toFixed(4), '8.0000')
     const pro = deepseekRates('pro', offAt)
-    assert.equal(pro.cacheRead, 0.022)
-    assert.equal(pro.input, 0.66)
-    assert.equal(pro.output, 1.98)
+    assert.equal(toCny(pro.cacheRead).toFixed(4), '0.1500')
+    assert.equal(toCny(pro.input).toFixed(4), '4.5000')
+    assert.equal(toCny(pro.output).toFixed(4), '13.5000')
     // A cache write is input that missed: no separate surcharge.
     assert.equal(off.cacheWrite5m, off.input)
     assert.equal(off.cacheWrite1h, off.input)

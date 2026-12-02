@@ -1,6 +1,6 @@
 {
   "name": "token-meter",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
   "description": "Claude Code 的按消息用量计：桌面应用模组（面板 + 状态条）和基于转录的命令行报告。",
   "license": "MIT",

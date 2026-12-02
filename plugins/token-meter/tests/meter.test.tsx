@@ -119,7 +119,7 @@ test("a bar in the chart offers a button that scrolls the pane to its message", 
   // and words waiting beside the section's title.
   expect(await ui.find({ key: 'bar-t2' })).toBeDefined()
   expect((await ui.find({ key: 'jump-t1' }))?.props.label).toBe('↓')
-  expect(await ui.find({ type: 'Text', text: /^#1 · ¥[\d.]+ · message t1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#1 · [\d.]+M · ¥[\d.]+ · message t1$/ })).toBeDefined()
   await ui.press({ key: 'jump-t1' })
   // The test kit has nothing that moves a pane, so the scroll the press asks
   // for is refused, and the meter says so rather than doing nothing.
@@ -636,7 +636,7 @@ test('an empty session draws a waiting note', async ($, on) => {
   await ui.unmount()
 })
 
-test('the pane prices in yuan, offers the three tables, and draws the fortnight', async ($, on) => {
+test('the pane prices in yuan, picks a vendor then a model, and draws the fortnight', async ($, on) => {
   mock.clock(on, { now: NOW })
   engine(on, [WARM], [[]])
   chatAt(on, 'sess-own')
@@ -646,26 +646,43 @@ test('the pane prices in yuan, offers the three tables, and draws the fortnight'
   await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  // Yuan, and DeepSeek's Flash card by default: the selected button is bracketed.
-  expect(await ui.find({ type: 'Text', text: /^计价$/ })).toBeDefined()
+  // Two steps, the way a price is looked up: the vendor line, then its models.
+  expect(await ui.find({ type: 'Text', text: /^供应商$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^模型$/ })).toBeDefined()
+  expect((await ui.find({ key: 'vendor-deepseek' }))?.props.label).toBe('[DeepSeek]')
+  expect((await ui.find({ key: 'vendor-claude' }))?.props.label).toBe('Claude')
   expect((await ui.find({ key: 'deepseek-flash' }))?.props.label).toBe('[Flash]')
   expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('Pro')
   expect(await ui.find({ type: 'Text', text: /^API 等价 · Flash$/ })).toBeDefined()
-  // The three tables are buttons, and the bar says which half of DeepSeek's day it is.
-  expect(await ui.find({ key: 'deepseek-pro' })).toBeDefined()
-  expect(await ui.find({ key: 'claude' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^(● 忙时 ×2|○ 闲时) · .+后转(忙时|闲时)$/ })).toBeDefined()
   // The calendar names its window; the strip itself is an Svg on desktop.
   expect(await ui.find({ type: 'Text', text: /^近 14 天$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^本对话合计 ¥/ })).toBeDefined()
 
-  // Switching to Claude's table is remembered, and the bar says so.
-  await ui.press({ key: 'claude' })
+  // Picking a model keeps the vendor and moves the selected bracket.
+  await ui.press({ key: 'deepseek-pro' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: 'claude' }))?.props.label).toBe('[Claude]')
-  expect(await ui.find({ type: 'Text', text: /^Claude 标价$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^API 等价 · Claude$/ })).toBeDefined()
+  expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('[Pro]')
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · Pro$/ })).toBeDefined()
+
+  // Picking the other vendor lands on its one table.
+  await ui.press({ key: 'vendor-claude' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'vendor-claude' }))?.props.label).toBe('[Claude]')
+  expect((await ui.find({ key: 'claude' }))?.props.label).toBe('[原价]')
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · 原价$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^按实际运行的模型$/ })).toBeDefined()
+
+  // Vendors are remembered across a remount, and going back restores DeepSeek.
+  await ui.press({ key: 'vendor-deepseek' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'deepseek-flash' }))?.props.label).toBe('[Flash]')
+
+  // Every message carries its tokens in millions beside the money.
+  expect(await ui.find({ type: 'Text', text: /^[\d.]+M$/ })).toBeDefined()
   await ui.unmount()
 
   // The terminal draws no Svg: the calendar gives way, the rest stays.

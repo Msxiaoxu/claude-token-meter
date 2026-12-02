@@ -19,14 +19,41 @@ import { deepseekRates, priceFor } from './pricing.ts'
 
 export type PlanKey = 'deepseek-flash' | 'deepseek-pro' | 'claude'
 
+/**
+ * The vendor line above the model: the pane picks a vendor first, then one of
+ * that vendor's models. Claude is a category with a single entry, since a chat
+ * runs whichever Claude model it was started with.
+ */
+export type Vendor = 'deepseek' | 'claude'
+
 /** DeepSeek first: it is what most chats here run on. */
 export const DEFAULT_PLAN: PlanKey = 'deepseek-flash'
 
-export const PLANS: readonly { key: PlanKey; name: string; short: string }[] = [
-  { key: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', short: 'Flash' },
-  { key: 'deepseek-pro', name: 'DeepSeek V4 Pro', short: 'Pro' },
-  { key: 'claude', name: 'Claude 原价', short: 'Claude' },
+export const VENDORS: readonly { key: Vendor; name: string; short: string }[] = [
+  { key: 'deepseek', name: 'DeepSeek', short: 'DeepSeek' },
+  { key: 'claude', name: 'Anthropic', short: 'Claude' },
 ]
+
+export const PLANS: readonly { key: PlanKey; vendor: Vendor; name: string; short: string; note: string }[] = [
+  { key: 'deepseek-flash', vendor: 'deepseek', name: 'DeepSeek V4.1 Flash', short: 'Flash', note: '闲时 1 元 · 忙时 2 元（未命中，每百万 tokens）' },
+  { key: 'deepseek-pro', vendor: 'deepseek', name: 'DeepSeek V4 Pro', short: 'Pro', note: '闲时 4.5 元 · 忙时 9 元（未命中，每百万 tokens）' },
+  { key: 'claude', vendor: 'claude', name: 'Claude 原价', short: '原价', note: '按实际运行的模型，Anthropic 标价' },
+]
+
+/** The vendor a plan belongs to. */
+export function vendorOf(key: PlanKey): Vendor {
+  return key === 'claude' ? 'claude' : 'deepseek'
+}
+
+/** The models a vendor offers. */
+export function plansOf(vendor: Vendor): readonly (typeof PLANS)[number][] {
+  return PLANS.filter(p => p.vendor === vendor)
+}
+
+/** The plan a vendor starts on when it is picked. */
+export function defaultPlanOf(vendor: Vendor): PlanKey {
+  return plansOf(vendor)[0]!.key
+}
 
 export function isPlanKey(v: unknown): v is PlanKey {
   return v === 'deepseek-flash' || v === 'deepseek-pro' || v === 'claude'

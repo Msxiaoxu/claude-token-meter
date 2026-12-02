@@ -48,10 +48,10 @@ import {
   YOU_COLOR,
 } from '../lib/chart.ts'
 import { DEEPSEEK_NAMES, deepseekTierOf, isPeak, modelLabel, nextSwitch } from '../lib/pricing.ts'
-import { activePlan, DEFAULT_PLAN, isPlanKey, PLANS, planName, priceActive, setActivePlan, type PlanKey } from '../lib/plan.ts'
+import { activePlan, DEFAULT_PLAN, defaultPlanOf, isPlanKey, plansOf, PLANS, planName, priceActive, setActivePlan, vendorOf, VENDORS, type PlanKey, type Vendor } from '../lib/plan.ts'
 import { agentIdFromPath, appEventOf, cleanPrompt, createTranscriptParser, forEachLine, runIdFromPath } from '../lib/transcript.ts'
 import type { LimitDelta, LimitReading, Ttl } from '../lib/usage.ts'
-import { bar, estimateNext, fmtDuration, fmtPoints, fmtTokens, fmtMoney, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
+import { bar, estimateNext, fmtDuration, fmtMillion, fmtMoney, fmtPoints, fmtTokens, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
 import { demoPane } from '../lib/demo.ts'
 import { buildTranscriptView, chatSpend, isCovered, liveHeld, reqOfLastMain, withLive } from '../lib/view.ts'
 import type { ChatLedger, SeenRun, SpendSeries } from '../lib/weekly.ts'
@@ -1425,11 +1425,15 @@ export const register: Register = on => {
       update($, UI, u => ({ ...u, expanded: u.expanded.includes(id) ? u.expanded.filter(x => x !== id) : [...u.expanded, id].slice(-20) }))
 
     // ------------------------------------------------ which prices
-    // Three tables over the same tokens: DeepSeek's two (its peak/off-peak card
-    // and cache-hit/miss split) and Claude's own list prices. The bar is the
-    // switch; the state lives in the UI atom so it survives a reload.
+    // Two steps, the way a price is actually looked up: pick the vendor, then
+    // pick that vendor's model. DeepSeek has two cards (V4.1 Flash, V4 Pro),
+    // each with its own peak/off-peak and cache-hit/miss split; Anthropic has
+    // one, its list prices for whatever model the chat ran. The state lives in
+    // the UI atom so a choice survives a reload.
     const planShort = PLANS.find(p => p.key === planKey)?.short ?? planKey
-    const peakNow = planKey !== 'claude' && isPeak(now)
+    const vendor = vendorOf(planKey)
+    const models = plansOf(vendor)
+    const peakNow = vendor === 'deepseek' && isPeak(now)
     const sw = nextSwitch(now)
     const choosePlan = (key: PlanKey) => {
       if (key === planKey) return
@@ -1439,29 +1443,48 @@ export const register: Register = on => {
         await reprice($)
       })()
     }
+    // Picking a vendor lands on its first model, which is the cheap one.
+    const chooseVendor = (v: Vendor) => {
+      if (v === vendor) return
+      choosePlan(defaultPlanOf(v))
+    }
     const priceBar = (
-      <Box key="price" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" marginBottom="sm">
+      <Box key="price" flexDirection="column" marginBottom="sm">
         <Box flexDirection="row" gap="xs" alignItems="center">
-          <Text size="caption" dimColor>
-            计价
-          </Text>
-          {PLANS.map(p => (
-            <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => choosePlan(p.key)} />
+          <Box minWidth={6} flexShrink={0}>
+            <Text size="caption" dimColor>
+              供应商
+            </Text>
+          </Box>
+          {VENDORS.map(v => (
+            <Button key={`vendor-${v.key}`} plain dimColor={v.key !== vendor} label={v.key === vendor ? `[${v.short}]` : v.short} onPress={() => chooseVendor(v.key)} />
           ))}
         </Box>
-        {planKey === 'claude' ? (
-          <Text size="caption" dimColor>
-            Claude 标价
-          </Text>
-        ) : peakNow ? (
-          <Text size="caption" color="warning">
-            ● 忙时 ×2 · {fmtDuration(sw.at - now)}后转闲时
-          </Text>
-        ) : (
-          <Text size="caption" dimColor>
-            ○ 闲时 · {fmtDuration(sw.at - now)}后转忙时
-          </Text>
-        )}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Box flexDirection="row" gap="xs" alignItems="center" flexShrink={1} minWidth={0}>
+            <Box minWidth={6} flexShrink={0}>
+              <Text size="caption" dimColor>
+                模型
+              </Text>
+            </Box>
+            {models.map(p => (
+              <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => choosePlan(p.key)} />
+            ))}
+          </Box>
+          {vendor === 'claude' ? (
+            <Text size="caption" dimColor>
+              按实际运行的模型
+            </Text>
+          ) : peakNow ? (
+            <Text size="caption" color="warning">
+              ● 忙时 ×2 · {fmtDuration(sw.at - now)}后转闲时
+            </Text>
+          ) : (
+            <Text size="caption" dimColor>
+              ○ 闲时 · {fmtDuration(sw.at - now)}后转忙时
+            </Text>
+          )}
+        </Box>
       </Box>
     )
 
@@ -1473,7 +1496,7 @@ export const register: Register = on => {
             本对话
           </Text>
           <Text size="caption" dimColor>
-            {t.messages} 条消息 · {fmtTokens(t.tokens)} tokens
+            {t.messages} 条消息 · {fmtMillion(t.tokens)} tokens
           </Text>
         </Box>
         <Box flexDirection="row" alignItems="flex-end" gap="sm">
@@ -1770,7 +1793,7 @@ export const register: Register = on => {
               {...(ui.flash === s.row.id ? { backgroundColor: LIT } : {})}
               hover={{ scope: `bar-${s.row.id}`, backgroundColor: LIT }}
             >
-              <Svg source={s.svg} alt={`#${s.row.n}: ${fmtMoney(s.row.total)}`} width={s.width} height={parts.height} />
+              <Svg source={s.svg} alt={`#${s.row.n}: ${fmtMillion(s.row.tokens)} tokens，${fmtMoney(s.row.total)}`} width={s.width} height={parts.height} />
               {/* A row kept for the button, so showing it moves nothing: no width of its
                   own, so a ↓ wider than a narrow column spills over both sides, centered,
                   instead of widening the column and pushing the bars after it. */}
@@ -1786,7 +1809,7 @@ export const register: Register = on => {
       peek = parts.slots.map(s => (
         <Box key={`peek-${s.row.id}`} display="none" flexShrink={1} minWidth={0} hover={{ scope: `bar-${s.row.id}`, display: 'flex' }}>
           <Text size="caption" wrap="truncate-end">
-            #{s.row.n} · {s.row.estimated ? '≈' : ''}
+            #{s.row.n} · {fmtMillion(s.row.tokens)} · {s.row.estimated ? '≈' : ''}
             {fmtMoney(s.row.total)}
             {isColdRow(s.row) ? ' · ▲' : ''} · {preview(s.row.prompt || '（无文本）', 30)}
           </Text>
@@ -1852,9 +1875,14 @@ export const register: Register = on => {
                 {clock(row.at)} · {row.prompt}
               </Text>
             </Box>
-            <Text size="caption" dimColor tabular>
-              {fmtMoney(row.total)}
-            </Text>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
+              <Text size="caption" dimColor tabular>
+                {fmtMillion(row.tokens)}
+              </Text>
+              <Text size="caption" dimColor tabular>
+                {fmtMoney(row.total)}
+              </Text>
+            </Box>
           </Box>
         )
       }
@@ -1873,10 +1901,17 @@ export const register: Register = on => {
                 {row.prompt || '（无文本）'}
               </Text>
             </Box>
-            <Text weight="semibold" tabular>
-              {row.estimated ? '≈' : ''}
-              {fmtMoney(row.total)}
-            </Text>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
+              {/* Millions, the unit the price cards are quoted in, so the two
+                  figures on this line multiply out to a rate the reader knows. */}
+              <Text size="caption" dimColor tabular>
+                {fmtMillion(row.tokens)}
+              </Text>
+              <Text weight="semibold" tabular>
+                {row.estimated ? '≈' : ''}
+                {fmtMoney(row.total)}
+              </Text>
+            </Box>
           </Box>
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
             <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={1} minWidth={0}>

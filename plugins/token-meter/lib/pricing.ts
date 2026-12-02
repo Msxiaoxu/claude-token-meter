@@ -1,6 +1,11 @@
 // Anthropic first-party list prices, US dollars per million tokens, for turning
-// token counts into API-equivalent dollars. On a Claude subscription nobody pays
+// token counts into API-equivalent money. On a Claude subscription nobody pays
 // these: they are a common scale for comparing messages, nothing more.
+//
+// The meter counts in these dollars throughout (the weekly-limit calibration is
+// built from them), and `lib/money.ts` converts once, for display. DeepSeek
+// prints its card in yuan, so those numbers go through `fromCny` on the way in
+// and come back out as the exact figures on DeepSeek's page.
 //
 // Source: https://platform.claude.com/docs/en/about-claude/pricing (fetched
 // 2026-11-16) and the fast-mode page. Cache writes are 1.25x input (5-minute
@@ -12,6 +17,7 @@
 // split are priced at the 5-minute rate, inference_geo "us" adds 10%, and each
 // web search adds $0.01.
 
+import { fromCny } from './money.ts'
 import type { PricedRates, PriceQuery, Rates } from './usage.ts'
 
 type Entry = {
@@ -31,7 +37,9 @@ function card(input: number, output: number, readX = 0.1): Rates {
 }
 
 function round(x: number): number {
-  return Math.round(x * 1e6) / 1e6
+  // Fine enough that a yuan figure divided by the rate and multiplied back lands
+  // on the figure DeepSeek printed, to the fen.
+  return Math.round(x * 1e9) / 1e9
 }
 
 const TABLE: Entry[] = [
@@ -144,34 +152,52 @@ export function modelLabel(model: string): string {
   return !model || model === 'mixed' ? (model === 'mixed' ? '多个模型' : model) : `${model}（不在价格表中：按 Opus 5.5 计价）`
 }
 
-export const PRICES_AS_OF = '2026 年 11 月'
+export const PRICES_AS_OF = '2026 年 12 月'
 
 // ---------------------------------------------------------------- DeepSeek
 
-// DeepSeek's own list prices, USD per million tokens, off-peak. Peak is exactly
-// double on every line, which is how DeepSeek publishes it.
+// DeepSeek's own list prices, in yuan per million tokens, off-peak. Peak is
+// exactly double on every line, which is how DeepSeek publishes it. These are
+// the numbers printed on the Chinese pricing page — no exchange rate is
+// involved, because DeepSeek quotes in yuan in the first place.
 //
-// Source: https://api-docs.deepseek.com/quick_start/pricing (fetched 2026-12-01).
+// Source: https://api-docs.deepseek.com/zh-cn/quick_start/pricing/ (fetched
+// 2026-12-02).
+//
+//                     缓存命中   缓存未命中   输出
+//   V4.1 Flash 闲时     0.02       1         4
+//   V4.1 Flash 忙时     0.04       2         8
+//   V4 Pro     闲时     0.15       4.5      13.5
+//   V4 Pro     忙时     0.30       9.0      27.0
+//
 // Cache hits are billed at the hit rate, everything else reading the prompt
 // (cache misses, and the tokens a request writes into the cache) at the miss
 // rate. DeepSeek has no separate cache-write charge: a write is simply input
 // that missed.
 //
-// Peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday, excluding
-// Chinese public holidays; every other hour, and whole weekends and holidays,
-// are off-peak. In Beijing time that is 09:00-12:00 and 14:00-18:00 on working
-// days.
+// Peak hours are 09:00-12:00 and 14:00-18:00 Beijing time, Monday to Friday,
+// excluding Chinese public holidays; every other hour, and whole weekends and
+// holidays, are off-peak. In UTC that is 01:00-04:00 and 06:00-10:00, which is
+// what `isPeak` tests.
 
 export type DeepSeekTier = 'flash' | 'pro'
 
 const DEEPSEEK: Record<DeepSeekTier, { hit: number; miss: number; out: number }> = {
-  flash: { hit: 0.003, miss: 0.15, out: 0.6 },
-  pro: { hit: 0.022, miss: 0.66, out: 1.98 },
+  // Written as yuan per million tokens, exactly as the page prints them; the
+  // conversion is only so the arithmetic has one currency to work in.
+  flash: { hit: fromCny(0.02), miss: fromCny(1), out: fromCny(4) },
+  pro: { hit: fromCny(0.15), miss: fromCny(4.5), out: fromCny(13.5) },
 }
 
 export const DEEPSEEK_NAMES: Record<DeepSeekTier, string> = {
   flash: 'DeepSeek V4.1 Flash',
   pro: 'DeepSeek V4 Pro',
+}
+
+/** The version each tier is currently served by, as the pricing page lists it. */
+export const DEEPSEEK_VERSIONS: Record<DeepSeekTier, string> = {
+  flash: 'V4.1-Flash-1017',
+  pro: 'V4-Pro-0813',
 }
 
 /** DeepSeek's model ids, for reading a transcript that ran one directly. */

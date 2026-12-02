@@ -98,7 +98,8 @@ const HELP = `每条消息的用量，来自磁盘上的 Claude Code 会话转�
   --json             以 JSON 输出分析结果
   --no-color
   --plan <表>        deepseek-flash（默认）| deepseek-pro | claude：
-                     按哪套价目把 token 折算成人民币
+                     按哪套价目把 token 折算成人民币。对应面板上的
+                     供应商（DeepSeek / Claude）与模型（Flash / Pro）
 
 各列的含义：
   你       你的消息之后第一次请求的输入部分：读取到此为止的对话加上你的
