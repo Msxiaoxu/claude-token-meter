@@ -6,18 +6,18 @@ Claude Code 自带的 `/usage` 显示会话合计，桌面应用显示上下文�
 
 分两部分：
 
-- **Claude Code 的模组**（桌面应用和终端）：对话旁的面板，每条消息一行；输入框上方的一条状态带；每条回复下方的一行用量；以及一个 `/usage-meter` 命令。
+- **Claude Code 的模组**（桌面应用和终端）：对话旁的面板，每条消息一行；输入框上方的一条状态带；每条回复下方的一行用量；以及一个 `/token-meter` 命令。
 - **命令行报告**：读取你电脑上已有的对话，输出终端表格或 HTML 页面。
 
 <p align="center"><img src="docs/images/usage-pane.png" width="400" alt="Claude 桌面应用中用量计的面板，显示示例数据：本对话的合计拆分为你的消息与 Claude 的回复、过期缓存的损失、按对话拆分的每周限额（每个对话按自己的颜色，未知部分为灰色）、缓存倒计时，以及每条消息费用的图表"></p>
-<p align="center"><sub>示例数据，来自 <code>/usage-meter demo</code>。</sub></p>
+<p align="center"><sub>示例数据，来自 <code>/token-meter demo</code>。</sub></p>
 
 ## 安装
 
 在 Claude Code 终端会话的提示符下：
 
 ```
-/plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
+/plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 ```
 
 添加市场时回答 `y`，然后按回车选择 user 范围，这样本机每个会话都会加载用量计。当前会话立即生效。
@@ -25,20 +25,20 @@ Claude Code 自带的 `/usage` 显示会话合计，桌面应用显示上下文�
 在 shell 中：
 
 ```bash
-claude plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
+claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 ```
 
-在桌面应用里（`/plugin` 无法运行）：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-usage` **Add marketplace**，再 **Add plugin**。已经打开的聊天用 `/reload-plugins` 加载；新聊天会自动加载。
+在桌面应用里（`/plugin` 无法运行）：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-meter` **Add marketplace**，再 **Add plugin**。已经打开的聊天用 `/reload-plugins` 加载；新聊天会自动加载。
 
-已经装过？在 shell 中执行 `claude plugin update usage-meter@claude-token-usage`，然后在每个打开的聊天里运行 `/reload-plugins`。
+已经装过？在 shell 中执行 `claude plugin update token-meter@claude-token-meter`，然后在每个打开的聊天里运行 `/reload-plugins`。
 
-之后用 `/usage-meter` 打开面板。想在自己的数据到来之前先看全貌，`/usage-meter demo` 会填入示例数据，再输一次即可返回。
+之后用 `/token-meter` 打开面板。想在自己的数据到来之前先看全貌，`/token-meter demo` 会填入示例数据，再输一次即可返回。
 
 在 Claude Code 2.1.325 上构建和测试。单行安装需要 2.1.275 或更新版本。命令行报告需要 Node 22.18 或更新版本。
 
 ## 它显示什么
 
-**面板**在对话旁打开（输入 `/usage-meter`）。从上到下：
+**面板**在对话旁打开（输入 `/token-meter`）。从上到下：
 
 - **本对话**：合计，拆成你的消息和 Claude 的回复，以及过期缓存造成的损失。
 - **每周限额**：自上次重置以来本对话占每周限额的比例，旁边是你的账户总共用了多少、何时重置。一旦用量计能估算，条形图会按对话拆分你的一周，每个一个颜色：本对话、这台电脑上运行用量计的其他每个对话（按标题），以及灰色的**未知**——它们都解释不了的部分（claude.ai、手机、其他电脑）；每个都在条形图下按自己的份额列出。估算就绪前，这一节显示本对话工作期间每周读数的变化（这是粗略值，因为同时运行的其他对话也计入），并列出每个对话本周的 API 等价美元。
@@ -70,10 +70,10 @@ claude plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
 
 | 命令 | 作用 |
 | --- | --- |
-| `/usage-meter` | 打开面板；状态带被隐藏时重新显示 |
-| `/usage-meter hide`、`/usage-meter show` | 隐藏或显示该聊天里的状态带（状态带上的"隐藏"按钮效果相同，并说明如何找回） |
-| `/usage-meter notes-off`、`/usage-meter notes-on` | 关闭或开启每条回复下方的用量行 |
-| `/usage-meter demo` | 用示例数据填满面板，在你自己的数据到来之前先看全貌（含按对话的每周拆分）；再输一次返回 |
+| `/token-meter` | 打开面板；状态带被隐藏时重新显示 |
+| `/token-meter hide`、`/token-meter show` | 隐藏或显示该聊天里的状态带（状态带上的"隐藏"按钮效果相同，并说明如何找回） |
+| `/token-meter notes-off`、`/token-meter notes-on` | 关闭或开启每条回复下方的用量行 |
+| `/token-meter demo` | 用示例数据填满面板，在你自己的数据到来之前先看全貌（含按对话的每周拆分）；再输一次返回 |
 
 ## 为什么一条消息会比另一条贵这么多
 
@@ -141,13 +141,13 @@ npm run stats
 - **较早的代理转录**（Claude Code 2.1.219 至 2.1.293）只记录了每次代理请求输出的一部分。这些输出按代理写出的文本估算，并标记 ≈。思考内容不在文件里，所以估算偏低。
 - **按模型的每周限额**（比如 Fable 单独的每周桶）会显示在 Claude Code 的 `/usage` 里，但 Claude Code 2.1.325 不会把它们传给插件。所以用量计只显示 5 小时和整体每周窗口，估算的也是整体每周限额的占比。
 - **每周占比是估算。** 当用量计看不到的东西与这里的对话同时使用你的账户时，它会偏高（见[如何解读这些数字](#如何解读这些数字)）。它的好坏也取决于"套餐按 API 价格比例计量"这一假设。
-- **价格是 2026 年 11 月的标价**（[plugins/usage-meter/lib/pricing.ts](plugins/usage-meter/lib/pricing.ts)）。价格表中缺失的模型按 Opus 5.5 计价，显示时会注明。
+- **价格是 2026 年 11 月的标价**（[plugins/token-meter/lib/pricing.ts](plugins/token-meter/lib/pricing.ts)）。价格表中缺失的模型按 Opus 5.5 计价，显示时会注明。
 - **很大的会话需要 Node。** 超过 4 MB 的转录由模组通过 Node 读取。
 
 ## 开发
 
-- [plugins/usage-meter/](plugins/usage-meter/) 存放插件：`hooks/register.tsx`（模组）、`lib/`（共享核心）、`cli/`（报告）、`scripts/summarize.ts`（模组处理大转录的助手）和 `tests/`。
-- [test/core.test.ts](test/core.test.ts) 是核心的单元测试：`npm test`。模组自身的测试在 Claude Code 的测试套件里运行：`claude plugin test plugins/usage-meter`。`claude plugin validate .` 检查市场文件、清单和 hooks 模块。
+- [plugins/token-meter/](plugins/token-meter/) 存放插件：`hooks/register.tsx`（模组）、`lib/`（共享核心）、`cli/`（报告）、`scripts/summarize.ts`（模组处理大转录的助手）和 `tests/`。
+- [test/core.test.ts](test/core.test.ts) 是核心的单元测试：`npm test`。模组自身的测试在 Claude Code 的测试套件里运行：`claude plugin test plugins/token-meter`。`claude plugin validate .` 检查市场文件、清单和 hooks 模块。
 - 想从你的克隆运行用量计：把克隆添加为市场并从它安装，Claude Code 就会直接从该目录读取插件，`/reload-plugins` 会拾取修改。
 
   ```bash
@@ -155,7 +155,7 @@ npm run stats
   ```
 
   ```bash
-  claude plugin install usage-meter@claude-token-usage
+  claude plugin install token-meter@claude-token-meter
   ```
 
 - [docs/DESIGN.md](docs/DESIGN.md) 记录了构建过程中的决定：一条消息的用量如何拆分、冷缓存如何判定、转录如何读取。

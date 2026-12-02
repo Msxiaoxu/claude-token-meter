@@ -6,9 +6,9 @@ import type { SeenRun, SpendSeries } from '../lib/weekly.ts'
 import { decodeEntry, encodeEntry, noteReading } from '../lib/weekly.ts'
 
 const PANE = {
-  plugin: 'usage-meter',
+  plugin: 'token-meter',
   component: 'Pane',
-  requestId: 'usage-meter',
+  requestId: 'token-meter',
   props: {
     title: '用量计',
     isFocused: false,
@@ -20,7 +20,7 @@ const PANE = {
 } as const
 
 const BAND = {
-  plugin: 'usage-meter',
+  plugin: 'token-meter',
   component: 'AbovePrompt',
   requestId: 'band',
   props: {
@@ -313,7 +313,7 @@ test('an agent a later message resumes is counted in that message', async ($, on
 test('a usage line is shown beneath each answer, and can be turned off', async ($, on) => {
   const clock = mock.clock(on, { now: Date.UTC(2026, 10, 16, 20, 0, 0) })
   engine(on, [WARM], [[{ kind: 'seven_day', percentUsed: 65 }], [{ kind: 'seven_day', percentUsed: 65.2 }]])
-  on('command.register', () => ({ value: { command: 'usage-meter' } }))
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
 
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
@@ -322,7 +322,7 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   expect(done.text).toMatch(/Claude \$/)
   expect(done.text).toMatch(/每周 \+0\.2%/)
 
-  await $.command.run({ command: 'usage-meter', args: 'notes-off' } as never)
+  await $.command.run({ command: 'token-meter', args: 'notes-off' } as never)
   await clock.advance(1_000)
   await $.turn.start({ text: 'again', turnId: 't2' })
   await runStep($ as never, 't2', 0)
@@ -330,11 +330,11 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   expect(quiet.text).toBe('hi again')
 })
 
-test('hiding the band says how to bring it back, and /usage-meter show does', async ($, on) => {
+test('hiding the band says how to bring it back, and /token-meter show does', async ($, on) => {
   const clock = mock.clock(on, { now: Date.UTC(2026, 10, 16, 20, 0, 0) })
   const toasts: string[] = []
   engine(on, [WARM], [[{ kind: 'seven_day', percentUsed: 65 }]], toasts)
-  on('command.register', () => ({ value: { command: 'usage-meter' } }))
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
@@ -342,15 +342,15 @@ test('hiding the band says how to bring it back, and /usage-meter show does', as
 
   let ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeDefined()
-  await ui.press({ key: 'usage-meter-hide' })
+  await ui.press({ key: 'token-meter-hide' })
   await ui.unmount()
-  expect(toasts.some(t => /\/usage-meter show/.test(t))).toBe(true)
+  expect(toasts.some(t => /\/token-meter show/.test(t))).toBe(true)
 
   ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeUndefined()
   await ui.unmount()
 
-  await $.command.run({ command: 'usage-meter', args: 'show' } as never)
+  await $.command.run({ command: 'token-meter', args: 'show' } as never)
   ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeDefined()
   await ui.unmount()
@@ -465,7 +465,7 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   }
   // What the estimate is based on, and what makes it run high, are in the notes.
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'usage-meter-about' })
+  await ui.press({ key: 'token-meter-about' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /每周限额的 1% ≈ 这里 \$10\.0 的用量，来自 .* 以来 5 个对话 花费 \$40\.0 所测得的 4 个点/ })).toBeDefined()
@@ -512,7 +512,7 @@ test('until the weekly window has stepped up a few points, a row shows the measu
   expect(await ui.find({ type: 'Text', text: /^本周按对话的 API 等价美元：$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$8\.75$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeUndefined()
-  await ui.press({ key: 'usage-meter-about' })
+  await ui.press({ key: 'token-meter-about' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /一旦在对话工作期间、时间相近的档变之间测到 3 个点（目前 2 个）/ })).toBeDefined()
@@ -606,11 +606,11 @@ test('a chat off a subscription adds nothing: its spend does not count against t
   expect([...store.keys()].length).toBe(4)
 })
 
-test('/usage-meter demo fills the pane with sample data, says so, and goes back', async ($, on) => {
+test('/token-meter demo fills the pane with sample data, says so, and goes back', async ($, on) => {
   mock.clock(on, { now: NOW })
   engine(on, [WARM], [[]])
-  on('command.register', () => ({ value: { command: 'usage-meter' } }))
-  await $.command.run({ command: 'usage-meter', args: 'demo' } as never)
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  await $.command.run({ command: 'token-meter', args: 'demo' } as never)
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^示例数据$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^为什么那条这么贵？$/ })).toBeDefined()
@@ -621,7 +621,7 @@ test('/usage-meter demo fills the pane with sample data, says so, and goes back'
   expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈13%$/ })).toBeDefined()
   await ui.unmount()
-  await $.command.run({ command: 'usage-meter', args: 'demo' } as never)
+  await $.command.run({ command: 'token-meter', args: 'demo' } as never)
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^示例数据$/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /等待本会话的第一条消息/ })).toBeDefined()

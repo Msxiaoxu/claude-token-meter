@@ -1,4 +1,4 @@
-// Summarizes one session transcript for the usage-meter mod, which can only
+// Summarizes one session transcript for the token-meter mod, which can only
 // read files up to 4 MiB itself. Prints the session's MeterView as JSON.
 //
 //   node summarize.ts <session.jsonl> [--ttl 1h|5m]

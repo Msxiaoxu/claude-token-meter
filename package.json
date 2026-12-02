@@ -1,19 +1,19 @@
 {
-  "name": "claude-token-usage",
-  "version": "0.3.0",
+  "name": "claude-token-meter",
+  "version": "0.4.0",
   "private": true,
   "description": "Claude Code 的按消息用量计：桌面应用模组（面板 + 状态条）和基于转录的命令行报告。",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Msxiaoxu/claude-token-usage.git"
+    "url": "git+https://github.com/Msxiaoxu/claude-token-meter.git"
   },
   "type": "module",
   "engines": {
     "node": ">=22.18"
   },
   "scripts": {
-    "report": "node plugins/usage-meter/cli/usage-report.ts",
+    "report": "node plugins/token-meter/cli/usage-report.ts",
     "stats": "node scripts/history-stats.ts",
     "test": "node --test test/core.test.ts"
   }

@@ -1,13 +1,13 @@
 {
-  "name": "claude-token-usage",
+  "name": "claude-token-meter",
   "description": "Claude Code 的按消息用量计：你的消息与 Claude 的回复、提示缓存和套餐限额。",
   "owner": {
     "name": "Msxiaoxu"
   },
   "plugins": [
     {
-      "name": "usage-meter",
-      "source": "./plugins/usage-meter",
+      "name": "token-meter",
+      "source": "./plugins/token-meter",
       "description": "显示每条消息用了多少用量：你的消息与 Claude 的回复、提示缓存倒计时和空闲惩罚。"
     }
   ]

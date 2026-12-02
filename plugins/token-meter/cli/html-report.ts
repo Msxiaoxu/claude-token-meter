@@ -346,7 +346,7 @@ ${rows}
     ${parsed.estimatedOutputs ? `<p><b>≈</b> 标记包含估算输出的数字：${parsed.estimatedOutputs} 次请求在转录中只有部分输出计数（多为 Claude Code 2.1.219 至 2.1.293 下的代理）。估算来自它们写出的文本，可能偏低，因为思考内容不在文件里。</p>` : ''}
     <p><b>美元</b>是按 Anthropic API 标价（${esc(PRICES_AS_OF)}）应用于转录中的 token 数。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：Anthropic 未公布 token 如何映射到限额。</p>
   </div>
-  <p class="muted">由 usage-meter 生成于 ${esc(new Date(input.generatedAt).toLocaleString('zh-CN'))}，来源 ${esc(file.path)}。</p>
+  <p class="muted">由 token-meter 生成于 ${esc(new Date(input.generatedAt).toLocaleString('zh-CN'))}，来源 ${esc(file.path)}。</p>
 </main>
 <script type="application/json" id="data">${json}</script>
 <script>

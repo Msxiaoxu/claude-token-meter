@@ -4,10 +4,10 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { htmlReport } from '../plugins/usage-meter/cli/html-report.ts'
-import { normalizeModel, priceFor } from '../plugins/usage-meter/lib/pricing.ts'
-import { parseTranscript } from '../plugins/usage-meter/lib/transcript.ts'
-import type { Req } from '../plugins/usage-meter/lib/usage.ts'
+import { htmlReport } from '../plugins/token-meter/cli/html-report.ts'
+import { normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { parseTranscript } from '../plugins/token-meter/lib/transcript.ts'
+import type { Req } from '../plugins/token-meter/lib/usage.ts'
 import {
   analyzeSession,
   estimateNext,
@@ -19,9 +19,9 @@ import {
   requestCost,
   tokensFromApiUsage,
   ZERO_TOKENS,
-} from '../plugins/usage-meter/lib/usage.ts'
-import { buildTranscriptView, chatSpend, reqOfLive, withLive } from '../plugins/usage-meter/lib/view.ts'
-import type { ChatLedger, SeenRun, SpendSeries } from '../plugins/usage-meter/lib/weekly.ts'
+} from '../plugins/token-meter/lib/usage.ts'
+import { buildTranscriptView, chatSpend, reqOfLive, withLive } from '../plugins/token-meter/lib/view.ts'
+import type { ChatLedger, SeenRun, SpendSeries } from '../plugins/token-meter/lib/weekly.ts'
 import {
   calibrate,
   decodeEntry,
@@ -36,7 +36,7 @@ import {
   noteReading,
   spendBetween,
   weekByChat,
-} from '../plugins/usage-meter/lib/weekly.ts'
+} from '../plugins/token-meter/lib/weekly.ts'
 
 // ---------------------------------------------------------------- builders
 

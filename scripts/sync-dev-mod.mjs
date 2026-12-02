@@ -1,4 +1,4 @@
-// Copies plugins/usage-meter into a Claude Code session's mods folder, which
+// Copies plugins/token-meter into a Claude Code session's mods folder, which
 // that session hot-reloads when its turn ends.
 //
 //   node scripts/sync-dev-mod.mjs <mods folder>
@@ -11,13 +11,13 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const src = resolve(here, '..', 'plugins', 'usage-meter')
+const src = resolve(here, '..', 'plugins', 'token-meter')
 const target = process.argv[2]
 if (!target) {
   console.error('用法：node scripts/sync-dev-mod.mjs <mods 目录>')
   process.exit(2)
 }
-const dest = join(resolve(target), 'usage-meter')
+const dest = join(resolve(target), 'token-meter')
 const skip = (rel) => rel === join('.claude-plugin', 'types') || rel.startsWith(join('.claude-plugin', 'types') + sep) || rel.split(sep).includes('node_modules')
 
 mkdirSync(dest, { recursive: true })

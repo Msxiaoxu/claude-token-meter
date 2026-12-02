@@ -1,4 +1,4 @@
-// usage-meter: how much usage each message used, beside the chat.
+// token-meter: how much usage each message used, beside the chat.
 //
 // Live: every model request's usage as it lands (turn.step), the plan-limit
 // readings around each turn (turn.start / turn.complete), compaction requests
@@ -8,7 +8,7 @@
 //
 // Draws: a pane (one row per message, newest first: your message, Claude's
 // reply, the cache, plan points), a one-line band above the prompt (the cache
-// countdown and what the next message will cost to read), /usage-meter.
+// countdown and what the next message will cost to read), /token-meter.
 //
 // The weekly share ("≈0.12% of weekly"): every chat running the meter keeps its
 // spend by the minute and the weekly readings it saw in $.store, one key per
@@ -72,7 +72,7 @@ import {
   weekByChat,
 } from '../lib/weekly.ts'
 
-const PANE = 'usage-meter'
+const PANE = 'token-meter'
 const TITLE = '用量计'
 /** $.fs.read takes files up to 4 MiB. */
 const READ_LIMIT = 4_000_000
@@ -83,22 +83,22 @@ const PANE_ROWS = 80
 /** Development aid: when set, every rebuild writes a summary of the view here. Off in the shipped mod. */
 const SNAPSHOT_PATH: string = ''
 /** The pane's notes toggle, kept with the expanded rows. */
-const ABOUT = 'usage-meter-about'
+const ABOUT = 'token-meter-about'
 /** Said whenever the band is hidden, so it can be found again. */
-const HIDE_HINT = '用量条已隐藏。输入 /usage-meter show（或 /usage-meter）可重新显示。'
+const HIDE_HINT = '用量条已隐藏。输入 /token-meter show（或 /token-meter）可重新显示。'
 /** A faint wash for a lit column or row, readable on light and dark surfaces. */
 const LIT = 'rgba(137,135,129,0.16)'
 /** How long a message jumped to from the chart stays lit. */
 const FLASH_MS = 6_000
 
-const VIEW = atom({ plugin: 'usage-meter', key: 'view' } as const, null, { shape: 'view-1' })
-const LIVE = atom({ plugin: 'usage-meter', key: 'live' } as const, { exchanges: [], agentHome: {}, extras: [] }, { shape: 'live-2' })
-const LIMIT_LOG = atom({ plugin: 'usage-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
-const MEASURE = atom({ plugin: 'usage-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
-const TRANSCRIPT = atom({ plugin: 'usage-meter', key: 'transcript' } as const, null)
-const UI = atom({ plugin: 'usage-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false }, { shape: 'ui-2' })
-const TICK = atom({ plugin: 'usage-meter', key: 'tick' } as const, 0)
-const WEEKLY = atom({ plugin: 'usage-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
+const VIEW = atom({ plugin: 'token-meter', key: 'view' } as const, null, { shape: 'view-1' })
+const LIVE = atom({ plugin: 'token-meter', key: 'live' } as const, { exchanges: [], agentHome: {}, extras: [] }, { shape: 'live-2' })
+const LIMIT_LOG = atom({ plugin: 'token-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
+const MEASURE = atom({ plugin: 'token-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
+const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, null)
+const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false }, { shape: 'ui-2' })
+const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
+const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
 
 /** The weekly ledger: this chat's entry is written within this long of a new request or reading (lib/weekly.ts's SETTLE_MS counts on it). */
 const LEDGER_WRITE_MS = 30_000
@@ -150,7 +150,7 @@ let lastPollAt = -Infinity
 
 /** A line in the debug log only (claude --debug), never the transcript. */
 function dbg($: EngineInterface, text: string): void {
-  $.ui.log(`usage-meter: ${text}`, { to: 'debug' })
+  $.ui.log(`token-meter: ${text}`, { to: 'debug' })
 }
 
 function readings(list: readonly LimitReading[]): LimitReadingState[] {
@@ -808,7 +808,7 @@ async function toastIfCold($: EngineInterface): Promise<void> {
   $.ui.toast(`${byTime ? '缓存已过期' : '缓存未命中'}：${who}重写了 ${fmtTokens(tokens)} 个 token 的对话（比热缓存多 +${fmtUsd(usd)}）。`, { timeoutMs: 8_000 })
 }
 
-/** Opens the pane beside the chat once a surface that docks panes is attached (not on a terminal: there it opens on /usage-meter). */
+/** Opens the pane beside the chat once a surface that docks panes is attached (not on a terminal: there it opens on /token-meter). */
 async function openPaneUnasked($: EngineInterface): Promise<void> {
   if (panePlaced) return
   try {
@@ -1026,7 +1026,7 @@ export const register: Register = on => {
     const r = await next(e)
     try {
       await $.command.register({
-        name: 'usage-meter',
+        name: 'token-meter',
         description: '查看每条消息用了多少用量（在对话旁打开面板）',
         argumentHint: '[show | hide | notes-off | notes-on | demo]',
       })
@@ -1293,7 +1293,7 @@ export const register: Register = on => {
     return r
   })
 
-  on('command.run', { command: 'usage-meter' }, async ($, e) => {
+  on('command.run', { command: 'token-meter' }, async ($, e) => {
     const arg = String(e.args ?? '').trim().toLowerCase()
     if (arg === 'demo') {
       // Sample data in the pane, to see it whole before this chat's own data gets there.
@@ -1303,7 +1303,7 @@ export const register: Register = on => {
         return turnOn ? { ...rest, demo: true } : rest
       })
       await $.ui.open({ id: PANE, title: TITLE })
-      return { text: turnOn ? '面板显示示例数据。再次输入 /usage-meter demo 回到本对话。' : '面板已切回本对话的用量。' }
+      return { text: turnOn ? '面板显示示例数据。再次输入 /token-meter demo 回到本对话。' : '面板已切回本对话的用量。' }
     }
     if (arg === 'notes-off' || arg === 'notes-on') {
       await update($, UI, u => ({ ...u, notesHidden: arg === 'notes-off' }))
@@ -1329,7 +1329,7 @@ export const register: Register = on => {
     const live = await read($, LIVE)
     await read($, TICK)
     const now = await $.clock.now()
-    // `/usage-meter demo`: sample data in place of this chat's, said so at the top.
+    // `/token-meter demo`: sample data in place of this chat's, said so at the top.
     const demo = ui.demo ? demoPane(now) : undefined
     const view = demo ? demo.view : await read($, VIEW)
     const calib = demo ? demo.calib : await read($, WEEKLY)
@@ -1853,7 +1853,7 @@ export const register: Register = on => {
             实时统计中：尚未读取转录文件。
           </Text>
         ) : null}
-        <Button key="usage-meter-about" plain dimColor label={about ? '收起说明' : '关于这些数字'} onPress={() => toggle(ABOUT)} />
+        <Button key="token-meter-about" plain dimColor label={about ? '收起说明' : '关于这些数字'} onPress={() => toggle(ABOUT)} />
         {about ? (
           <Box flexDirection="column" gap="xs">
             <Text size="caption" dimColor>
@@ -1889,7 +1889,7 @@ export const register: Register = on => {
               示例数据
             </Text>
             <Text size="caption" dimColor>
-              再次输入 /usage-meter demo 显示本对话
+              再次输入 /token-meter demo 显示本对话
             </Text>
           </Box>
         ) : null}
@@ -1954,8 +1954,8 @@ export const register: Register = on => {
             )}
           </Box>
           <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
-            <Button key="usage-meter-open" plain label="用量" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
-            <Button key="usage-meter-hide" plain label="隐藏" onPress={hide} />
+            <Button key="token-meter-open" plain label="用量" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+            <Button key="token-meter-hide" plain label="隐藏" onPress={hide} />
           </Box>
         </Box>
       </Box>

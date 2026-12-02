@@ -1,4 +1,4 @@
-# usage-meter（用量计）
+# token-meter（用量计）
 
 一个 Claude Code 模组，显示**每一条消息**用了多少用量。每条消息拆成你的消息（读取对话加上你的文本）和 Claude 的回复（它的输出、工具调用、子代理、工作流代理和顾问）。计量单位是 API 报告的 token、API 等价美元，以及消息运行期间 Claude Code 实测的套餐限额点数。
 
@@ -14,27 +14,27 @@
 在 Claude Code 终端会话的提示符下：
 
 ```
-/plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
+/plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 ```
 
 在 shell 中：
 
 ```bash
-claude plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
+claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 ```
 
-在桌面应用里：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-usage` **Add marketplace**，再 **Add plugin**。之后每个新会话都会加载；已经打开的聊天用 `/reload-plugins` 加载。
+在桌面应用里：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-meter` **Add marketplace**，再 **Add plugin**。之后每个新会话都会加载；已经打开的聊天用 `/reload-plugins` 加载。
 
 ## 使用
 
-- **面板**在桌面应用的对话旁打开，或输入 `/usage-meter`。消息最新的在前。最新的 40 条各自可以列出请求：前 40 次主线程请求和顾问调用逐条列出（其余合并为一行），每个代理一行。
-- **Claude 每条回复下方的一行**显示回复结束时这一轮已用的量（仅显示）。它是实时统计的，所以不含顾问模型自身的 token 和回复之后代理做的事；转录读取后，面板的行会补上它们。`/usage-meter notes-off` 可关闭。
-- **`/usage-meter demo`** 用示例数据填满面板（并标明是示例），在你自己的数据到来之前先看全貌；再输一次返回。
-- **输入框上方的状态带**有一个"隐藏"按钮，并说明如何找回。`/usage-meter hide` 和 `/usage-meter show` 用命令做同样的事；单独运行 `/usage-meter` 会显示状态带并打开面板。
+- **面板**在桌面应用的对话旁打开，或输入 `/token-meter`。消息最新的在前。最新的 40 条各自可以列出请求：前 40 次主线程请求和顾问调用逐条列出（其余合并为一行），每个代理一行。
+- **Claude 每条回复下方的一行**显示回复结束时这一轮已用的量（仅显示）。它是实时统计的，所以不含顾问模型自身的 token 和回复之后代理做的事；转录读取后，面板的行会补上它们。`/token-meter notes-off` 可关闭。
+- **`/token-meter demo`** 用示例数据填满面板（并标明是示例），在你自己的数据到来之前先看全貌；再输一次返回。
+- **输入框上方的状态带**有一个"隐藏"按钮，并说明如何找回。`/token-meter hide` 和 `/token-meter show` 用命令做同样的事；单独运行 `/token-meter` 会显示状态带并打开面板。
 - **报告**：对磁盘上任何会话，在仓库克隆的终端里（Node 22.18+）：
 
   ```bash
-  node plugins/usage-meter/cli/usage-report.ts --all
+  node plugins/token-meter/cli/usage-report.ts --all
   ```
 
   `--help` 列出选项，包括 `--html`，生成带图表的页面。

@@ -1,5 +1,5 @@
 {
-  "name": "usage-meter",
+  "name": "token-meter",
   "private": true,
   "type": "module",
   "description": "用量计模组的 Node 侧：命令行报告，以及模组为大会话运行的转录摘要器。"

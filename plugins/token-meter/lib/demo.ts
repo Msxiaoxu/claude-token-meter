@@ -1,4 +1,4 @@
-// Sample data for the pane (`/usage-meter demo`): a made-up chat of ten
+// Sample data for the pane (`/token-meter demo`): a made-up chat of ten
 // messages and three other chats, with the weekly estimate calibrated, so the
 // pane can be seen whole, the weekly split by chat included, before a person's
 // own data gets there. The pane says it is sample data while it shows it.

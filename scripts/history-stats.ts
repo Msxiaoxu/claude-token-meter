@@ -2,9 +2,9 @@
 // counted once (sessions in creation order, as the CLI's --all does), and each
 // lapse counted once, by the request that found the cache lapsed.
 // Run: npm run stats (node scripts/history-stats.ts). It only reads the transcripts.
-import { listSessions, loadSession } from '../plugins/usage-meter/cli/sessions.ts'
-import { priceFor } from '../plugins/usage-meter/lib/pricing.ts'
-import { analyzeSession, requestCost } from '../plugins/usage-meter/lib/usage.ts'
+import { listSessions, loadSession } from '../plugins/token-meter/cli/sessions.ts'
+import { priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { analyzeSession, requestCost } from '../plugins/token-meter/lib/usage.ts'
 
 const PERSON = new Set(['human', 'composer', 'bridge', 'sdk', 'queued'])
 const files = listSessions()
