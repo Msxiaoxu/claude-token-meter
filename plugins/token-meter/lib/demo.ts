@@ -38,19 +38,22 @@ const OTHERS: { id: string; title: string; usd: number; daysAgo: number }[] = [
 const COLD = 3
 
 export function demoPane(now: number): DemoPane {
-  const first = now - (MESSAGES.length * 22 + 15) * MIN
+  const first = now - (MESSAGES.length - 1) * DAY - 4 * HOUR
   const rows: MeterRow[] = MESSAGES.map((m, i) => {
     const cold = i === COLD
     const tokens = Math.round(m.total * 160_000)
     const row: MeterRow = {
       id: `demo-${i + 1}`,
       n: i + 1,
-      at: first + i * 22 * MIN,
+      at: first + i * DAY,
       prompt: m.prompt,
       origin: 'human',
       you: m.you,
       claude: Math.round((m.total - m.you) * 100) / 100,
       total: m.total,
+      // The sample figures are written at Claude's prices and stay there: they
+      // are shaped to make the weekly split read well, not to price DeepSeek.
+      subUsd: m.total,
       youRead: cold ? 0 : 236_000 + i * 18_000,
       youWrite: cold ? 236_000 : 2_400,
       out: Math.round(tokens * 0.012),

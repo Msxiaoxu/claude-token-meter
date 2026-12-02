@@ -88,9 +88,9 @@ test('a message shows on the pane with what it used, on desktop and terminal', a
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: /Rename the chat please/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^你 \$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^Claude \$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /API 等价费用/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^你 ¥/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^Claude ¥/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /API 等价/ })).toBeDefined()
     // The weekly window moved 0.4 points while the turn ran: shown beside the message's cost.
     expect(await ui.find({ type: 'Text', text: /^\+0\.4%$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^每周$/ })).toBeDefined()
@@ -119,7 +119,7 @@ test("a bar in the chart offers a button that scrolls the pane to its message", 
   // and words waiting beside the section's title.
   expect(await ui.find({ key: 'bar-t2' })).toBeDefined()
   expect((await ui.find({ key: 'jump-t1' }))?.props.label).toBe('↓')
-  expect(await ui.find({ type: 'Text', text: /^#1 · \$[\d.]+ · message t1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^#1 · ¥[\d.]+ · message t1$/ })).toBeDefined()
   await ui.press({ key: 'jump-t1' })
   // The test kit has nothing that moves a pane, so the scroll the press asks
   // for is refused, and the meter says so rather than doing nothing.
@@ -269,7 +269,7 @@ test('an agent still working after its message was read from the transcript is n
     // drain
   }
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 2_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/Claude \$[0-9.]+（1 次请求 · /)
+  expect(done.text).toMatch(/Claude ¥[0-9.]+（1 次请求 · /)
   expect(/代理/.test(done.text)).toBe(false)
 
   // Until the next read, the pane shows the agent's step on a row of its own, never running.
@@ -318,8 +318,8 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/^用量：你 \$/)
-  expect(done.text).toMatch(/Claude \$/)
+  expect(done.text).toMatch(/^用量：你 ¥/)
+  expect(done.text).toMatch(/Claude ¥/)
   expect(done.text).toMatch(/每周 \+0\.2%/)
 
   await $.command.run({ command: 'token-meter', args: 'notes-off' } as never)
@@ -468,7 +468,7 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   await ui.press({ key: 'token-meter-about' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /每周限额的 1% ≈ 这里 \$10\.0 的用量，来自 .* 以来 5 个对话 花费 \$40\.0 所测得的 4 个点/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /每周限额的 1% ≈ 这里 ¥67\.1 的用量，来自 .* 以来 5 个对话 花费 ¥268\.4 所测得的 4 个点/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /claude\.ai、手机、另一台电脑/ })).toBeDefined()
   await ui.unmount()
 
@@ -509,8 +509,8 @@ test('until the weekly window has stepped up a few points, a row shows the measu
   expect(await ui.find({ type: 'Text', text: /^本对话工作期间$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^估算就绪前为粗略值/ })).toBeDefined()
   // Without a rate, the chats here are listed by what they spent this week ($0.25 a minute for 35 minutes each).
-  expect(await ui.find({ type: 'Text', text: /^本周按对话的 API 等价美元：$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^\$8\.75$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^本周按对话的 API 等价费用：$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^¥58\.7$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeUndefined()
   await ui.press({ key: 'token-meter-about' })
   await ui.unmount()
@@ -634,4 +634,42 @@ test('an empty session draws a waiting note', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /等待本会话的第一条消息/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('the pane prices in yuan, offers the three tables, and draws the fortnight', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  chatAt(on, 'sess-own')
+
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Yuan, and DeepSeek's Flash card by default: the selected button is bracketed.
+  expect(await ui.find({ type: 'Text', text: /^计价$/ })).toBeDefined()
+  expect((await ui.find({ key: 'deepseek-flash' }))?.props.label).toBe('[Flash]')
+  expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('Pro')
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · Flash$/ })).toBeDefined()
+  // The three tables are buttons, and the bar says which half of DeepSeek's day it is.
+  expect(await ui.find({ key: 'deepseek-pro' })).toBeDefined()
+  expect(await ui.find({ key: 'claude' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^(● 忙时 ×2|○ 闲时) · .+后转(忙时|闲时)$/ })).toBeDefined()
+  // The calendar names its window; the strip itself is an Svg on desktop.
+  expect(await ui.find({ type: 'Text', text: /^近 14 天$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^本对话合计 ¥/ })).toBeDefined()
+
+  // Switching to Claude's table is remembered, and the bar says so.
+  await ui.press({ key: 'claude' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'claude' }))?.props.label).toBe('[Claude]')
+  expect(await ui.find({ type: 'Text', text: /^Claude 标价$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · Claude$/ })).toBeDefined()
+  await ui.unmount()
+
+  // The terminal draws no Svg: the calendar gives way, the rest stays.
+  const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await term.find({ type: 'Text', text: /^近 14 天$/ })).toBeDefined()
+  await term.unmount()
 })

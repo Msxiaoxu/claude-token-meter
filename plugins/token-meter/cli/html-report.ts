@@ -7,8 +7,10 @@
 
 import type { ParsedTranscript } from '../lib/transcript.ts'
 import type { ExchangeReport, SessionReport, Ttl } from '../lib/usage.ts'
-import { estimateNext, fmtDuration, fmtTokens, fmtUsd, promptTokens } from '../lib/usage.ts'
-import { modelLabel, PRICES_AS_OF, priceFor } from '../lib/pricing.ts'
+import { estimateNext, fmtDuration, fmtTokens, fmtMoney, promptTokens } from '../lib/usage.ts'
+import { modelLabel, PRICES_AS_OF } from '../lib/pricing.ts'
+import { activePlan, priceActive } from '../lib/plan.ts'
+import { RATE_NOTE, toCny } from '../lib/money.ts'
 import type { SessionFile } from './sessions.ts'
 import { projectName } from './sessions.ts'
 
@@ -27,11 +29,13 @@ function niceStep(max: number, ticks: number): number {
 }
 
 function tickLabel(v: number): string {
-  if (v === 0) return '$0'
-  if (v < 1) return `$${v.toFixed(2)}`
-  if (v < 10) return `$${v.toFixed(v % 1 ? 1 : 0)}`
-  if (v < 10_000) return `$${Math.round(v).toLocaleString('en-US')}`
-  return `$${Math.round(v / 1000)}K`
+  // Axis values are dollars internally; the ticks are what the reader counts in.
+  const yuan = toCny(v)
+  if (yuan === 0) return '¥0'
+  if (yuan < 1) return `¥${yuan.toFixed(3)}`
+  if (yuan < 10) return `¥${yuan.toFixed(yuan % 1 ? 1 : 0)}`
+  if (yuan < 10_000) return `¥${Math.round(yuan).toLocaleString('zh-CN')}`
+  return `¥${Math.round(yuan / 1000)}K`
 }
 
 function cacheLabel(r: ExchangeReport): { icon: string; text: string; cls: string } {
@@ -113,7 +117,7 @@ function chart(reports: readonly ExchangeReport[]): string {
       parts.push(`<text class="tick" x="${cx.toFixed(1)}" y="${plotTop + plotH + 18}" text-anchor="middle">${r.ex.n}</text>`)
     }
     parts.push(
-      `<rect class="hit" data-i="${i}" tabindex="0" role="img" aria-label="消息 ${r.ex.n}：你 ${esc(fmtUsd(r.you.usd))}，Claude ${esc(fmtUsd(r.claude.usd))}" x="${(left + band * i).toFixed(2)}" y="${plotTop}" width="${band.toFixed(2)}" height="${plotH}"/>`,
+      `<rect class="hit" data-i="${i}" tabindex="0" role="img" aria-label="消息 ${r.ex.n}：你 ${esc(fmtMoney(r.you.usd))}，Claude ${esc(fmtMoney(r.claude.usd))}" x="${(left + band * i).toFixed(2)}" y="${plotTop}" width="${band.toFixed(2)}" height="${plotH}"/>`,
     )
   })
   parts.push(`<line class="axis" x1="${left}" x2="${W - right}" y1="${plotTop + plotH}" y2="${plotTop + plotH}"/>`)
@@ -157,7 +161,12 @@ export function htmlReport(input: HtmlInput): string {
   const when = first ? `${new Date(first).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}${last ? ` – ${new Date(last).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : ''
   const maxTotal = Math.max(...reps.map(r => r.total.usd), 0.0001)
   const mainTtl = report.mainTtl ?? ttl
-  const next = estimateNext(report.lastMain, input.generatedAt, mainTtl, priceFor, parsed.compactedAt)
+  // Which table the figures came from, said on the page itself.
+  const priceWords =
+    activePlan() === 'claude'
+      ? ` Anthropic API 标价（${PRICES_AS_OF}）`
+      : ` DeepSeek 官方价（忙时翻倍，缓存命中与未命中分档）`
+  const next = estimateNext(report.lastMain, input.generatedAt, mainTtl, priceActive, parsed.compactedAt)
   const data = reps.map(r => {
     // The conversation's lapses (its first request, mid-turn) with their own figure; agents' apart.
     const mid = r.coldLater.filter(c => c.thread === 'main')
@@ -169,14 +178,14 @@ export function htmlReport(input: HtmlInput): string {
       n: r.ex.n,
       at: new Date(r.ex.at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
       prompt: r.ex.prompt.slice(0, 160),
-      you: fmtUsd(r.you.usd),
-      claude: (r.estimatedRequests ? '≈' : '') + fmtUsd(r.claude.usd),
-      total: (r.estimatedRequests ? '≈' : '') + fmtUsd(r.total.usd),
+      you: fmtMoney(r.you.usd),
+      claude: (r.estimatedRequests ? '≈' : '') + fmtMoney(r.claude.usd),
+      total: (r.estimatedRequests ? '≈' : '') + fmtMoney(r.total.usd),
       cache: cacheLabel(r).text,
       cold: isColdExchange(r),
       rewritten: rewritten ? fmtTokens(rewritten) : '',
-      penalty: conversationPenalty > 0 ? fmtUsd(conversationPenalty) : '',
-      agentPenalty: agentPenalty > 0.005 ? fmtUsd(agentPenalty) : '',
+      penalty: conversationPenalty > 0 ? fmtMoney(conversationPenalty) : '',
+      agentPenalty: agentPenalty > 0.005 ? fmtMoney(agentPenalty) : '',
       idle: r.cache.idleMs !== undefined ? fmtDuration(r.cache.idleMs) : '',
     }
   })
@@ -198,17 +207,17 @@ export function htmlReport(input: HtmlInput): string {
       const notes: string[] = []
       if (r.cache.state === 'cold' && r.cache.rewritten) {
         notes.push(
-          `<div class="why warn">▲ ${byPerson(r.ex.origin) ? '你的消息' : '本轮'}重写了 ${esc(fmtTokens(r.cache.rewritten))} 个 token 的对话${r.cache.reason === 'idle' ? (byPerson(r.ex.origin) ? `（离开 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）` : `（在 Claude 上次请求 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）`) : r.cache.reason === 'model-switch' ? '（模型切换）' : '（缓存失效）'}：+${esc(fmtUsd(r.cache.penaltyUsd))}（比热缓存多）</div>`,
+          `<div class="why warn">▲ ${byPerson(r.ex.origin) ? '你的消息' : '本轮'}重写了 ${esc(fmtTokens(r.cache.rewritten))} 个 token 的对话${r.cache.reason === 'idle' ? (byPerson(r.ex.origin) ? `（离开 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）` : `（在 Claude 上次请求 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）`) : r.cache.reason === 'model-switch' ? '（模型切换）' : '（缓存失效）'}：+${esc(fmtMoney(r.cache.penaltyUsd))}（比热缓存多）</div>`,
         )
       }
       for (const m of r.coldLater.filter(x => x.thread === 'main')) {
         notes.push(
-          `<div class="why warn">▲ 轮内重写了 ${esc(fmtTokens(m.rewritten))} 个 token${m.reason === 'idle' ? `（等待了 ${esc(fmtDuration(m.idleMs ?? 0))}：一个问题或权限提示在等待，或工具运行很久）` : m.reason === 'model-switch' ? '（模型切换）' : `（缓存在上次请求 ${esc(fmtDuration(m.idleMs ?? 0))} 后未命中）`}：+${esc(fmtUsd(m.penaltyUsd))}</div>`,
+          `<div class="why warn">▲ 轮内重写了 ${esc(fmtTokens(m.rewritten))} 个 token${m.reason === 'idle' ? `（等待了 ${esc(fmtDuration(m.idleMs ?? 0))}：一个问题或权限提示在等待，或工具运行很久）` : m.reason === 'model-switch' ? '（模型切换）' : `（缓存在上次请求 ${esc(fmtDuration(m.idleMs ?? 0))} 后未命中）`}：+${esc(fmtMoney(m.penaltyUsd))}</div>`,
         )
       }
       const agentCold = r.coldLater.filter(x => x.thread === 'agent')
       if (agentCold.length) {
-        notes.push(`<div class="why muted">△ ${agentCold.length} 次代理请求遇到代理的缓存过期：+${esc(fmtUsd(agentCold.reduce((s, x) => s + x.penaltyUsd, 0)))}</div>`)
+        notes.push(`<div class="why muted">△ ${agentCold.length} 次代理请求遇到代理的缓存过期：+${esc(fmtMoney(agentCold.reduce((s, x) => s + x.penaltyUsd, 0)))}</div>`)
       }
       const note = notes.join('')
       return `<tr>
@@ -216,9 +225,9 @@ export function htmlReport(input: HtmlInput): string {
   <td class="nowrap">${esc(new Date(r.ex.at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
   <td class="num">${r.cache.idleMs !== undefined ? esc(fmtDuration(r.cache.idleMs)) : '–'}</td>
   <td class="nowrap ${c.cls}">${c.icon} ${esc(c.text)}</td>
-  <td class="num">${esc(fmtUsd(r.you.usd))}</td>
-  <td class="num">${r.estimatedRequests ? '≈' : ''}${esc(fmtUsd(r.claude.usd))}</td>
-  <td class="num strong">${r.estimatedRequests ? '≈' : ''}${esc(fmtUsd(r.total.usd))}</td>
+  <td class="num">${esc(fmtMoney(r.you.usd))}</td>
+  <td class="num">${r.estimatedRequests ? '≈' : ''}${esc(fmtMoney(r.claude.usd))}</td>
+  <td class="num strong">${r.estimatedRequests ? '≈' : ''}${esc(fmtMoney(r.total.usd))}</td>
   <td class="barcell"><div class="seg" style="width:${wTotal.toFixed(2)}%"><span class="b1" style="flex-basis:${wTotal > 0 ? ((wYou / wTotal) * 100).toFixed(2) : 0}%"></span><span class="b2"></span></div></td>
   <td class="nowrap">${r.claude.mainRequests}${extra.length ? ` + ${esc(extra.join(' + '))}` : ''}</td>
   <td class="prompt">${r.ex.origin !== 'human' ? `<span class="muted">[${esc(r.ex.origin)}]</span> ` : ''}${esc(r.ex.prompt)}${note}</td>
@@ -315,11 +324,11 @@ code { font-size: 12px; }
   ${parsed.preamble.length ? `<div class="sub">包含首条消息前的 ${parsed.preamble.length} 次请求，已计入会话合计。</div>` : ''}
 
   <div class="tiles">
-    ${tile('会话，API 等价费用', (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.total.usd), `${fmtTokens(sumTokens)} tokens，共 ${report.total.requests} 次请求`, 'card hero')}
-    ${tile('你的消息', fmtUsd(report.you.usd), '读取对话 + 你的文本', 'card')}
-    ${tile('Claude 的回复', (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.claude.usd), '输出、工具、代理、顾问', 'card')}
-    ${tile('冷缓存损失', fmtUsd(report.penaltyUsd), coldNote(report), `card${report.penaltyUsd > 0 ? ' warn' : ''}`)}
-    ${next.state === 'compacted' ? tile('下一条消息，输入部分', '重建', '上次请求后已压缩：缓存将根据摘要重建', 'card') : next.state !== 'none' ? tile('下一条消息，输入部分', fmtUsd(next.usd), next.state === 'warm' ? `缓存还可保持 ${fmtDuration(next.msLeft)}` : `缓存过期：将重写 ${fmtTokens(next.contextTokens)} 个 token`, `card${next.state === 'cold' ? ' warn' : ''}`) : ''}
+    ${tile('会话，API 等价费用', (parsed.estimatedOutputs ? '≈' : '') + fmtMoney(report.total.usd), `${fmtTokens(sumTokens)} tokens，共 ${report.total.requests} 次请求`, 'card hero')}
+    ${tile('你的消息', fmtMoney(report.you.usd), '读取对话 + 你的文本', 'card')}
+    ${tile('Claude 的回复', (parsed.estimatedOutputs ? '≈' : '') + fmtMoney(report.claude.usd), '输出、工具、代理、顾问', 'card')}
+    ${tile('冷缓存损失', fmtMoney(report.penaltyUsd), coldNote(report), `card${report.penaltyUsd > 0 ? ' warn' : ''}`)}
+    ${next.state === 'compacted' ? tile('下一条消息，输入部分', '重建', '上次请求后已压缩：缓存将根据摘要重建', 'card') : next.state !== 'none' ? tile('下一条消息，输入部分', fmtMoney(next.usd), next.state === 'warm' ? `缓存还可保持 ${fmtDuration(next.msLeft)}` : `缓存过期：将重写 ${fmtTokens(next.contextTokens)} 个 token`, `card${next.state === 'cold' ? ' warn' : ''}`) : ''}
   </div>
 
   <h2>每条消息的费用</h2>
@@ -344,7 +353,7 @@ ${rows}
     <p><b>Claude</b> 是 Claude 为回答所做的一切：思考与写作、每一次工具往返（每次都重发对话）、子代理和工作流代理、顾问。</p>
     <p><b>冷启动（▲）</b>：提示缓存在每次请求后会把对话保留一段时间（这里是 ${esc(ttlWords(mainTtl))}）。超过这段时间才回来，或改动了对话前部，下一次请求就会把整个对话按缓存写入价重新写入，而不是低得多的缓存读取价。</p>
     ${parsed.estimatedOutputs ? `<p><b>≈</b> 标记包含估算输出的数字：${parsed.estimatedOutputs} 次请求在转录中只有部分输出计数（多为 Claude Code 2.1.219 至 2.1.293 下的代理）。估算来自它们写出的文本，可能偏低，因为思考内容不在文件里。</p>` : ''}
-    <p><b>美元</b>是按 Anthropic API 标价（${esc(PRICES_AS_OF)}）应用于转录中的 token 数。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：Anthropic 未公布 token 如何映射到限额。</p>
+    <p><b>人民币</b>是按${esc(priceWords)}应用于转录中的 token 数，按 ${esc(RATE_NOTE)} 折算。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：限额如何映射到 token 未公开。</p>
   </div>
   <p class="muted">由 token-meter 生成于 ${esc(new Date(input.generatedAt).toLocaleString('zh-CN'))}，来源 ${esc(file.path)}。</p>
 </main>

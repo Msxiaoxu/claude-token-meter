@@ -36,6 +36,12 @@ export type MeterRow = {
   you: number
   claude: number
   total: number
+  /**
+   * The same exchange at Claude's own list prices, whatever plan the pane
+   * shows. The weekly limit is measured in Claude dollars, so the share uses
+   * this rather than `total` (a DeepSeek plan would shrink it many times over).
+   */
+  subUsd: number
   /** Your message's first request: tokens read from the cache, and written to it (with uncached input). */
   youRead: number
   youWrite: number
@@ -238,6 +244,12 @@ export type MeterUi = {
   bandHidden: boolean
   /** No usage line beneath Claude's answers. */
   notesHidden: boolean
+  /**
+   * Which price table the pane converts tokens with: DeepSeek's (flash or pro,
+   * with its peak/off-peak and cache-hit/miss cards) or Claude's own list
+   * prices for the model that ran. Absent means the DeepSeek default.
+   */
+  plan?: 'deepseek-flash' | 'deepseek-pro' | 'claude'
   /** The message just jumped to from the chart, by row id: its column and row stay lit for a few seconds. */
   flash?: string
   /** The pane shows sample data (lib/demo.ts) instead of this chat's: `/token-meter demo` turns it on and off. */

@@ -137,6 +137,12 @@ export type PriceQuery = {
   promptTokens?: number
   /** usage.inference_geo: "us" costs 10% more on Claude 4.6 and later. */
   geo?: string
+  /**
+   * When the request ran, ms since the epoch. Only plans that price by the hour
+   * read it (DeepSeek charges double in its peak windows); the Claude table
+   * ignores it.
+   */
+  at?: number
 }
 
 /** A model's rates for one request; `known` is false when the model is not in the table and a fallback was used. */
@@ -232,7 +238,7 @@ export function cacheClock(r: { at: number; sentAt?: number }): number {
 export const WEB_SEARCH_USD_EACH = 0.01
 
 function queryOf(r: Req): PriceQuery {
-  return { fast: r.fast, promptTokens: promptTokens(r.firstPass ?? r.tokens), geo: r.geo }
+  return { fast: r.fast, promptTokens: promptTokens(r.firstPass ?? r.tokens), geo: r.geo, at: r.sentAt ?? r.at }
 }
 
 /** One message from the person (or a notification that started a turn) and everything it set off. */
@@ -666,7 +672,9 @@ export function estimateNext(lastMain: Req | undefined, now: number, ttl: Ttl, p
   }
   const prompt = promptTokens(t)
   const contextTokens = prompt + t.output
-  const rates = price(lastMain.model, { fast: lastMain.fast, promptTokens: contextTokens, geo: lastMain.geo })
+  // Priced for now, not for the last request: a plan with peak hours may have
+  // crossed a boundary since, and the estimate is about the next message.
+  const rates = price(lastMain.model, { fast: lastMain.fast, promptTokens: contextTokens, geo: lastMain.geo, at: now })
   const writeRate = ttl === '5m' ? rates.cacheWrite5m : rates.cacheWrite1h
   const warmUsd = (prompt * rates.cacheRead + t.output * writeRate) / 1_000_000
   const coldUsd = (contextTokens * writeRate) / 1_000_000
@@ -739,13 +747,7 @@ export function limitDeltas(before: readonly LimitReading[], after: readonly Lim
 
 // ---------------------------------------------------------------- formatting
 
-export function fmtUsd(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return '$0'
-  if (usd < 0.01) return '<$0.01'
-  if (usd < 10) return `$${usd.toFixed(2)}`
-  if (usd < 1000) return `$${usd.toFixed(1)}`
-  return `$${Math.round(usd).toLocaleString('en-US')}`
-}
+export { fmtMoney, fmtMoneyFixed, toCny } from './money.ts'
 
 export function fmtTokens(t: number): string {
   if (!Number.isFinite(t) || t <= 0) return '0'

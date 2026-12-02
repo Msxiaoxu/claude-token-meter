@@ -29,9 +29,10 @@ import type {
   MeterView,
   WeeklyState,
 } from '../types/index.d.ts'
-import type { MeterPart } from '../lib/chart.ts'
+import type { DayCell, MeterPart } from '../lib/chart.ts'
 import {
   BEFORE_RESET_FILL,
+  calendarSvg,
   chartSlots,
   CLAUDE_COLOR,
   isColdRow,
@@ -46,10 +47,11 @@ import {
   UNKNOWN_FILL,
   YOU_COLOR,
 } from '../lib/chart.ts'
-import { modelLabel, priceFor } from '../lib/pricing.ts'
+import { DEEPSEEK_NAMES, deepseekTierOf, isPeak, modelLabel, nextSwitch } from '../lib/pricing.ts'
+import { activePlan, DEFAULT_PLAN, isPlanKey, PLANS, planName, priceActive, setActivePlan, type PlanKey } from '../lib/plan.ts'
 import { agentIdFromPath, appEventOf, cleanPrompt, createTranscriptParser, forEachLine, runIdFromPath } from '../lib/transcript.ts'
 import type { LimitDelta, LimitReading, Ttl } from '../lib/usage.ts'
-import { bar, estimateNext, fmtDuration, fmtPoints, fmtTokens, fmtUsd, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
+import { bar, estimateNext, fmtDuration, fmtPoints, fmtTokens, fmtMoney, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
 import { demoPane } from '../lib/demo.ts'
 import { buildTranscriptView, chatSpend, isCovered, liveHeld, reqOfLastMain, withLive } from '../lib/view.ts'
 import type { ChatLedger, SeenRun, SpendSeries } from '../lib/weekly.ts'
@@ -96,7 +98,7 @@ const LIVE = atom({ plugin: 'token-meter', key: 'live' } as const, { exchanges: 
 const LIMIT_LOG = atom({ plugin: 'token-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
 const MEASURE = atom({ plugin: 'token-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
 const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, null)
-const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false }, { shape: 'ui-2' })
+const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN }, { shape: 'ui-3' })
 const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
 const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
 
@@ -358,7 +360,7 @@ function coldWords(r: MeterRow, ttl: Ttl): string | undefined {
   if (r.cache !== 'cold' && r.cache !== 'partial') return undefined
   if (!r.rewritten) return undefined
   const penalty = r.penalty - r.midTurn.reduce((s, m) => s + m.penalty, 0) - r.agentCold.penalty
-  const tail = `重写 ${fmtTokens(r.rewritten)} 个 token，比热缓存多 +${fmtUsd(penalty)}`
+  const tail = `重写 ${fmtTokens(r.rewritten)} 个 token，比热缓存多 +${fmtMoney(penalty)}`
   if (r.reason === 'model-switch') return `▲ 模型切换了，每个模型有各自的缓存：${tail}`
   if (r.reason !== 'idle') return `▲ 缓存未命中：对话前部有改动（工具、插件或设置变更，或 Claude Code 更新）：${tail}`
   const gap = fmtDuration(r.idleMs ?? 0)
@@ -386,7 +388,7 @@ function limitWords(r: MeterRow): string | undefined {
 
 /** A message's estimated share of the weekly limit, "≈0.12%", once the calibration is ready. */
 function shareWords(r: MeterRow, calib: WeeklyState | null): string | undefined {
-  const share = estimatedShare(r.total, calib)
+  const share = estimatedShare(r.subUsd, calib)
   return share === undefined ? undefined : `每周 ${fmtEstimate(share)}`
 }
 
@@ -401,7 +403,7 @@ function dayClock(ms: number, now: number): string {
 function weeklyNote(w: WeeklyState | null, now: number): string {
   if (w && w.ready) {
     const chats = `${w.chats} 个对话`
-    return `每周占比（≈）是估算：消息的美元数乘以你的每周限额在这台电脑上的对话花费时的变化率。每周限额的 1% ≈ 这里 ${fmtUsd(1 / w.pointsPerUsd)} 的用量，来自 ${dayClock(w.from ?? w.at, now)} 以来 ${chats} 花费 ${fmtUsd(w.usd)} 所测得的 ${w.points} 个点。`
+    return `每周占比（≈）是估算：消息的人民币金额乘以你的每周限额在这台电脑上的对话花费时的变化率。每周限额的 1% ≈ 这里 ${fmtMoney(1 / w.pointsPerUsd)} 的用量，来自 ${dayClock(w.from ?? w.at, now)} 以来 ${chats} 花费 ${fmtMoney(w.usd)} 所测得的 ${w.points} 个点。`
   }
   const sofar = !w || !w.points ? '' : w.points < w.minPoints ? `（目前 ${w.points} 个）` : `（目前 ${w.points} 个，时间还不够接近）`
   return `每周占比是消息运行期间 Claude Code 自己的每周限额读数的变化。它覆盖整个账户，所以同时运行的其他对话也计入，且读数以整档变化，小消息会显示为不足一档。一旦在对话工作期间、时间相近的档变之间测到 ${MIN_POINTS} 个点${sofar}，每条消息就改用估算，标记为 ≈。`
@@ -465,7 +467,7 @@ function fmtPct(p: number): string {
 
 /** The one line shown beneath Claude's answer for the message that just finished. */
 function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
-  const parts = [`用量：你 ${fmtUsd(r.you)}（${youWords(r)}）`, `Claude ${r.estimated ? '≈' : ''}${fmtUsd(r.claude)}（${claudeWords(r)}）`]
+  const parts = [`用量：你 ${fmtMoney(r.you)}（${youWords(r)}）`, `Claude ${r.estimated ? '≈' : ''}${fmtMoney(r.claude)}（${claudeWords(r)}）`]
   const share = shareWords(r, calib)
   if (share) parts.push(share)
   const plan = limitWords(r)
@@ -482,10 +484,10 @@ function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
         : r.reason === 'model-switch'
           ? '模型已切换'
           : '缓存未命中'
-    parts.push(`▲ ${why}：+${fmtUsd(first)}`)
+    parts.push(`▲ ${why}：+${fmtMoney(first)}`)
   }
-  if (mid > 0.005) parts.push(`▲ 轮内等待：+${fmtUsd(mid)}`)
-  if (r.agentCold.penalty > 0.005) parts.push(`△ 代理缓存：+${fmtUsd(r.agentCold.penalty)}`)
+  if (mid > 0.005) parts.push(`▲ 轮内等待：+${fmtMoney(mid)}`)
+  if (r.agentCold.penalty > 0.005) parts.push(`△ 代理缓存：+${fmtMoney(r.agentCold.penalty)}`)
   return parts.join(' · ')
 }
 
@@ -497,7 +499,7 @@ function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
  * as less than one step.
  */
 function weeklyShare(r: MeterRow, calib: WeeklyState | null): string | undefined {
-  const est = estimatedShare(r.total, calib)
+  const est = estimatedShare(r.subUsd, calib)
   if (est !== undefined) return fmtEstimate(est)
   const w = r.limits?.find(isWeekly)
   if (!w || w.didReset || w.delta <= -RESET_DROP) return undefined
@@ -509,7 +511,7 @@ function weeklyShare(r: MeterRow, calib: WeeklyState | null): string | undefined
 function lapseWords(r: MeterRow): { text: string; warn: boolean } | undefined {
   if (r.penalty <= 0.005) return undefined
   const conversation = r.penalty - r.agentCold.penalty
-  if (conversation <= 0.005) return { text: `△ 代理缓存过期：+${fmtUsd(r.agentCold.penalty)}`, warn: false }
+  if (conversation <= 0.005) return { text: `△ 代理缓存过期：+${fmtMoney(r.agentCold.penalty)}`, warn: false }
   const first = r.cache === 'cold' || r.cache === 'partial'
   const why = !first
     ? '轮内等待'
@@ -520,12 +522,12 @@ function lapseWords(r: MeterRow): { text: string; warn: boolean } | undefined {
       : r.reason === 'model-switch'
         ? '模型已切换'
         : '缓存未命中'
-  return { text: `▲ 缓存已过期（${why}）：+${fmtUsd(r.penalty)}`, warn: true }
+  return { text: `▲ 缓存已过期（${why}）：+${fmtMoney(r.penalty)}`, warn: true }
 }
 
 /** A later main-thread request of a row that found the cache lapsed, worded by why. */
 function midTurnWords(m: MeterRow['midTurn'][number]): string {
-  const tail = `重写 ${fmtTokens(m.rewritten)} 个 token，+${fmtUsd(m.penalty)}`
+  const tail = `重写 ${fmtTokens(m.rewritten)} 个 token，+${fmtMoney(m.penalty)}`
   switch (m.reason) {
     case 'idle':
       return `▲ 轮内等待 ${fmtDuration(m.idleMs)}（一个问题或权限提示，或一个长工具）：${tail}`
@@ -556,10 +558,10 @@ function kindWords(kind: string): string {
 
 function detailWords(q: MeterReq): string {
   if (q.count && q.count > 1) {
-    return `${q.agent ?? kindWords(q.kind)} · ${q.count} 次请求 · ${q.model ? `${modelLabel(q.model)} · ` : ''}读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
+    return `${q.agent ?? kindWords(q.kind)} · ${q.count} 次请求 · ${q.model ? `${modelLabel(q.model)} · ` : ''}读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtMoney(q.usd)}`
   }
   const who = q.kind === 'agent' ? (q.agent ? `代理 ${q.agent}` : '代理') : kindWords(q.kind)
-  return `${clockSeconds(q.at)} ${who} · ${modelLabel(q.model)} · 读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
+  return `${clockSeconds(q.at)} ${who} · ${modelLabel(q.model)} · 读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtMoney(q.usd)}`
 }
 
 /** Input sent without the cache, when it is worth a mention (an advisor run reads the whole conversation so). */
@@ -582,6 +584,47 @@ async function rebuild($: EngineInterface): Promise<void> {
     const snapshot = { at: lastBuild, source: view.source, ttl: view.ttl, totals: view.totals, compactedAt: view.compactedAt, estimatedRequests: view.estimatedRequests, rows, liveExchanges: live.exchanges.map(x => ({ id: x.id, origin: x.origin, open: x.open, partial: !!x.partial, reqs: x.reqs.length, agentReqs: x.reqs.filter(r => r.kind === 'agent').length })), agentHomes: live.agentHome, runHomes: live.runHome ?? {}, measure, transcript: await read($, TRANSCRIPT) }
     $.fs.write(SNAPSHOT_PATH, JSON.stringify(snapshot, null, 1)).catch(() => undefined)
   }
+}
+
+/**
+ * Re-reads the transcript under the plan now selected: every row's money is
+ * recomputed from its tokens, so the switch reaches old messages too. The pane
+ * shows the old figures for one frame, then the rebuilt view lands.
+ */
+async function reprice($: EngineInterface): Promise<void> {
+  if (basePath) {
+    try {
+      const measure = await read($, MEASURE)
+      const loaded = await loadTranscript($, basePath, ttlFallback(measure))
+      if (loaded) base = loaded
+    } catch {
+      // keep the base we have: the next refresh reloads it anyway
+    }
+  }
+  await rebuild($)
+}
+
+/** The last `days` days of this chat's own messages, oldest first, for the calendar strip. */
+function calendarDays(rows: readonly MeterRow[], now: number, days = 14): DayCell[] {
+  const buckets = new Map<string, number>()
+  const key = (ms: number) => {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  for (const r of rows) {
+    if (r.origin === 'background') continue
+    const k = key(r.at)
+    buckets.set(k, (buckets.get(k) ?? 0) + r.total)
+  }
+  const out: DayCell[] = []
+  for (let i = days - 1; i >= 0; i--) {
+    const d = new Date(now)
+    d.setHours(0, 0, 0, 0)
+    d.setDate(d.getDate() - i)
+    const k = key(d.getTime())
+    out.push({ label: k.slice(5), usd: buckets.get(k) ?? 0, today: i === 0 })
+  }
+  return out
 }
 
 /** Rebuilds at most once a second while requests stream in. */
@@ -805,7 +848,7 @@ async function toastIfCold($: EngineInterface): Promise<void> {
   const tokens = last.rewritten + last.midTurn.reduce((s, m) => s + m.rewritten, 0)
   const who = originClass(last.origin) === 'person' ? '那条消息' : wakerWords(last.origin).replace(/^本轮$/, '那一轮')
   const byTime = ((last.cache === 'cold' || last.cache === 'partial') && last.reason === 'idle') || last.midTurn.some(m => m.reason === 'idle')
-  $.ui.toast(`${byTime ? '缓存已过期' : '缓存未命中'}：${who}重写了 ${fmtTokens(tokens)} 个 token 的对话（比热缓存多 +${fmtUsd(usd)}）。`, { timeoutMs: 8_000 })
+  $.ui.toast(`${byTime ? '缓存已过期' : '缓存未命中'}：${who}重写了 ${fmtTokens(tokens)} 个 token 的对话（比热缓存多 +${fmtMoney(usd)}）。`, { timeoutMs: 8_000 })
 }
 
 /** Opens the pane beside the chat once a surface that docks panes is attached (not on a terminal: there it opens on /token-meter). */
@@ -1330,6 +1373,14 @@ export const register: Register = on => {
     await read($, TICK)
     const now = await $.clock.now()
     // `/token-meter demo`: sample data in place of this chat's, said so at the top.
+    // The plan is module state (lib/plan.ts), so a stored choice is applied
+    // before anything is read: the view's money was computed with the plan that
+    // was selected when it was built, and a mismatch means it must be rebuilt.
+    const planKey: PlanKey = isPlanKey(ui.plan) ? ui.plan : DEFAULT_PLAN
+    if (activePlan() !== planKey) {
+      setActivePlan(planKey)
+      void reprice($)
+    }
     const demo = ui.demo ? demoPane(now) : undefined
     const view = demo ? demo.view : await read($, VIEW)
     const calib = demo ? demo.calib : await read($, WEEKLY)
@@ -1352,7 +1403,7 @@ export const register: Register = on => {
 
     const t = view.totals
     const ttl = view.ttl
-    const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceFor, view.compactedAt)
+    const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceActive, view.compactedAt)
     const rows = view.rows.slice(-PANE_ROWS).reverse()
     const expanded = new Set(ui.expanded)
     const approx = view.estimatedRequests ? '≈' : ''
@@ -1373,6 +1424,47 @@ export const register: Register = on => {
     const toggle = (id: string) =>
       update($, UI, u => ({ ...u, expanded: u.expanded.includes(id) ? u.expanded.filter(x => x !== id) : [...u.expanded, id].slice(-20) }))
 
+    // ------------------------------------------------ which prices
+    // Three tables over the same tokens: DeepSeek's two (its peak/off-peak card
+    // and cache-hit/miss split) and Claude's own list prices. The bar is the
+    // switch; the state lives in the UI atom so it survives a reload.
+    const planShort = PLANS.find(p => p.key === planKey)?.short ?? planKey
+    const peakNow = planKey !== 'claude' && isPeak(now)
+    const sw = nextSwitch(now)
+    const choosePlan = (key: PlanKey) => {
+      if (key === planKey) return
+      setActivePlan(key)
+      void (async () => {
+        await update($, UI, u => ({ ...u, plan: key }))
+        await reprice($)
+      })()
+    }
+    const priceBar = (
+      <Box key="price" flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" marginBottom="sm">
+        <Box flexDirection="row" gap="xs" alignItems="center">
+          <Text size="caption" dimColor>
+            计价
+          </Text>
+          {PLANS.map(p => (
+            <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => choosePlan(p.key)} />
+          ))}
+        </Box>
+        {planKey === 'claude' ? (
+          <Text size="caption" dimColor>
+            Claude 标价
+          </Text>
+        ) : peakNow ? (
+          <Text size="caption" color="warning">
+            ● 忙时 ×2 · {fmtDuration(sw.at - now)}后转闲时
+          </Text>
+        ) : (
+          <Text size="caption" dimColor>
+            ○ 闲时 · {fmtDuration(sw.at - now)}后转忙时
+          </Text>
+        )}
+      </Box>
+    )
+
     // ------------------------------------------------ this chat
     const session = (
       <Box key="session" flexDirection="column" gap="xs">
@@ -1387,25 +1479,46 @@ export const register: Register = on => {
         <Box flexDirection="row" alignItems="flex-end" gap="sm">
           <Text size="title" weight="semibold" tabular>
             {approx}
-            {fmtUsd(t.usd)}
+            {fmtMoney(t.usd)}
           </Text>
-          <Text dimColor>API 等价费用</Text>
+          <Text dimColor>API 等价 · {planShort}</Text>
         </Box>
-        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`你的消息 ${fmtUsd(t.you)}，Claude 的回复 ${fmtUsd(t.claude)}`} height={8} /> : null}
+        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`你的消息 ${fmtMoney(t.you)}，Claude 的回复 ${fmtMoney(t.claude)}`} height={8} /> : null}
         <Box flexDirection="row" justifyContent="space-between">
           <Box flexDirection="row" gap="xs">
             <Text color={YOU_COLOR}>■</Text>
-            <Text tabular>你 {fmtUsd(t.you)}</Text>
+            <Text tabular>你 {fmtMoney(t.you)}</Text>
           </Box>
           <Box flexDirection="row" gap="xs">
             <Text color={CLAUDE_COLOR}>■</Text>
             <Text tabular>
               Claude {approx}
-              {fmtUsd(t.claude)}
+              {fmtMoney(t.claude)}
             </Text>
           </Box>
         </Box>
-        {t.penalty > 0.005 ? <Text color="warning">▲ 过期缓存损失 {fmtUsd(t.penalty)}</Text> : null}
+        {t.penalty > 0.005 ? <Text color="warning">▲ 过期缓存损失 {fmtMoney(t.penalty)}</Text> : null}
+      </Box>
+    )
+
+    // ------------------------------------------------ the fortnight
+    // One square a day, the busiest day darkest: the shape of the last two
+    // weeks at a glance. It reads the same money the rows do, so it follows the
+    // selected plan too.
+    const days = calendarDays(view.rows, now)
+    const fortnight = days.reduce((sum, d) => sum + d.usd, 0)
+    const calendar = (
+      <Box key="cal" flexDirection="column" gap="xs">
+        {label('cal-label', '近 14 天', `本对话合计 ${fmtMoney(fortnight)}`)}
+        {Svg ? <Svg source={calendarSvg(days)} alt={`最近两周每天的花费，合计 ${fmtMoney(fortnight)}`} width={235} height={14} /> : null}
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text size="caption" dimColor>
+            {days[0]?.label ?? ''}
+          </Text>
+          <Text size="caption" dimColor>
+            今天
+          </Text>
+        </Box>
       </Box>
     )
 
@@ -1466,7 +1579,7 @@ export const register: Register = on => {
       }
       // Its list: each chat's share (or, until the rate is ready, its dollars since the week or the
       // reset began), each in its color, in the bar's order.
-      const amount = (usd: number) => (rate === undefined ? fmtUsd(usd) : usd * rate > 0 ? fmtEstimate(usd * rate) : '0%')
+      const amount = (usd: number) => (rate === undefined ? fmtMoney(usd) : usd * rate > 0 ? fmtEstimate(usd * rate) : '0%')
       const lines: { key: string; color: string; name: string; value: string; strong?: boolean }[] = []
       if (others.length || unknown || (rate !== undefined && before)) {
         // What the reading showed when a chat here first saw the reset: use from before then.
@@ -1531,7 +1644,7 @@ export const register: Register = on => {
             <Box flexDirection="column">
               {rate === undefined ? (
                 <Text size="caption" dimColor>
-                  {reset ? '自重置以来' : '本周'}按对话的 API 等价美元：
+                  {reset ? '自重置以来' : '本周'}按对话的 API 等价费用：
                 </Text>
               ) : null}
               {lines.map(l => (
@@ -1595,10 +1708,10 @@ export const register: Register = on => {
             )
           ) : null}
           {est.state === 'warm' ? (
-            <Text dimColor>你的下一条消息约 {fmtUsd(est.warmUsd)} 重读对话</Text>
+            <Text dimColor>你的下一条消息约 {fmtMoney(est.warmUsd)} 重读对话</Text>
           ) : est.state === 'cold' ? (
             <Text color="warning">
-              你的下一条消息将重写缓存 ≈ {fmtUsd(est.coldUsd)}（热缓存：{fmtUsd(est.warmUsd)}）
+              你的下一条消息将重写缓存 ≈ {fmtMoney(est.coldUsd)}（热缓存：{fmtMoney(est.warmUsd)}）
             </Text>
           ) : (
             <Text dimColor>自上次请求后已压缩：你的下一条消息将根据摘要重建缓存</Text>
@@ -1657,7 +1770,7 @@ export const register: Register = on => {
               {...(ui.flash === s.row.id ? { backgroundColor: LIT } : {})}
               hover={{ scope: `bar-${s.row.id}`, backgroundColor: LIT }}
             >
-              <Svg source={s.svg} alt={`#${s.row.n}: ${fmtUsd(s.row.total)}`} width={s.width} height={parts.height} />
+              <Svg source={s.svg} alt={`#${s.row.n}: ${fmtMoney(s.row.total)}`} width={s.width} height={parts.height} />
               {/* A row kept for the button, so showing it moves nothing: no width of its
                   own, so a ↓ wider than a narrow column spills over both sides, centered,
                   instead of widening the column and pushing the bars after it. */}
@@ -1674,7 +1787,7 @@ export const register: Register = on => {
         <Box key={`peek-${s.row.id}`} display="none" flexShrink={1} minWidth={0} hover={{ scope: `bar-${s.row.id}`, display: 'flex' }}>
           <Text size="caption" wrap="truncate-end">
             #{s.row.n} · {s.row.estimated ? '≈' : ''}
-            {fmtUsd(s.row.total)}
+            {fmtMoney(s.row.total)}
             {isColdRow(s.row) ? ' · ▲' : ''} · {preview(s.row.prompt || '（无文本）', 30)}
           </Text>
         </Box>
@@ -1740,7 +1853,7 @@ export const register: Register = on => {
               </Text>
             </Box>
             <Text size="caption" dimColor tabular>
-              {fmtUsd(row.total)}
+              {fmtMoney(row.total)}
             </Text>
           </Box>
         )
@@ -1762,7 +1875,7 @@ export const register: Register = on => {
             </Box>
             <Text weight="semibold" tabular>
               {row.estimated ? '≈' : ''}
-              {fmtUsd(row.total)}
+              {fmtMoney(row.total)}
             </Text>
           </Box>
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
@@ -1796,7 +1909,7 @@ export const register: Register = on => {
             <Box flexDirection="column" gap="xs" marginTop="xs">
               <Box flexDirection="row" gap="sm">
                 <Text color={YOU_COLOR}>■</Text>
-                <Text tabular>你 {fmtUsd(row.you)}</Text>
+                <Text tabular>你 {fmtMoney(row.you)}</Text>
                 <Text dimColor wrap="truncate-end">
                   {youWords(row)}
                 </Text>
@@ -1806,7 +1919,7 @@ export const register: Register = on => {
                 <Text color={CLAUDE_COLOR}>■</Text>
                 <Text tabular>
                   Claude {row.estimated ? '≈' : ''}
-                  {fmtUsd(row.claude)}
+                  {fmtMoney(row.claude)}
                 </Text>
                 <Text dimColor wrap="truncate-end">
                   {claudeWords(row)}
@@ -1819,7 +1932,7 @@ export const register: Register = on => {
               ))}
               {row.agentCold.count ? (
                 <Text dimColor>
-                  △ {row.agentCold.count} 次代理请求遇到代理的 5 分钟缓存过期：+{fmtUsd(row.agentCold.penalty)}
+                  △ {row.agentCold.count} 次代理请求遇到代理的 5 分钟缓存过期：+{fmtMoney(row.agentCold.penalty)}
                 </Text>
               ) : null}
               {plan ? (
@@ -1860,7 +1973,7 @@ export const register: Register = on => {
               你：读取对话加上你的新消息的费用。Claude：为回答所做的一切，思考、写作、工具、代理和顾问。
             </Text>
             <Text size="caption" dimColor>
-              美元是按 API 标价折算的等价费用，仅供比较；订阅不会实际收取。
+              人民币是按 API 标价折算的等价费用，仅供比较；订阅不会实际收取。汇率见「关于这些数字」。
             </Text>
             <Text size="caption" dimColor>
               {weeklyNote(calib, now)}
@@ -1869,7 +1982,7 @@ export const register: Register = on => {
               当用量计看不到的东西也在使用你的账户时，估算会偏高：claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量计的对话（在那里运行 /reload-plugins）。每条消息实测的变化在其详情中。
             </Text>
             <Text size="caption" dimColor>
-              每周限额按对话拆分你的一周：本对话、这台电脑上运行此版本用量计的其他每个对话（按标题），以及未知——读数移动了但没有任何对话能解释的部分：未加载此版本的其他对话（在那里运行 /reload-plugins）、claude.ai、手机、另一台电脑。估算就绪前，改为列出每个对话本周的美元数。
+              每周限额按对话拆分你的一周：本对话、这台电脑上运行此版本用量计的其他每个对话（按标题），以及未知——读数移动了但没有任何对话能解释的部分：未加载此版本的其他对话（在那里运行 /reload-plugins）、claude.ai、手机、另一台电脑。估算就绪前，改为列出每个对话本周的金额。
             </Text>
             {view.estimatedRequests ? (
               <Text size="caption" dimColor>
@@ -1893,7 +2006,9 @@ export const register: Register = on => {
             </Text>
           </Box>
         ) : null}
+        {priceBar}
         {session}
+        {calendar}
         {weekly}
         {cache}
         {chart}
@@ -1916,20 +2031,20 @@ export const register: Register = on => {
     const now = await $.clock.now()
     const { Box, Text, Button } = $.ui.resolve(e)
     const ttl = view.ttl
-    const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceFor, view.compactedAt)
+    const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceActive, view.compactedAt)
     const last = [...view.rows].reverse().find(r => r.origin !== 'background')
     let line: string
     let warn = false
     if (e.props.isWorking && last && last.open) {
       const n = last.mainReqs + last.agentReqs
-      line = `● 本条消息截至目前：你 ${fmtUsd(last.you)} · Claude ${fmtUsd(last.claude)} · ${n} 次请求`
+      line = `● 本条消息截至目前：你 ${fmtMoney(last.you)} · Claude ${fmtMoney(last.claude)} · ${n} 次请求`
     } else if (est.state === 'cold') {
       warn = true
-      line = `▲ 缓存已于 ${fmtDuration(est.idleMs - ttlMs(ttl))}前过期：下一条消息将重写 ${fmtTokens(est.contextTokens)} tokens ≈ ${fmtUsd(est.coldUsd)}（热缓存：${fmtUsd(est.warmUsd)}）`
+      line = `▲ 缓存已于 ${fmtDuration(est.idleMs - ttlMs(ttl))}前过期：下一条消息将重写 ${fmtTokens(est.contextTokens)} tokens ≈ ${fmtMoney(est.coldUsd)}（热缓存：${fmtMoney(est.warmUsd)}）`
     } else if (est.state === 'compacted') {
       line = '↺ 对话已压缩：你的下一条消息将根据摘要重建缓存'
     } else if (est.state === 'warm') {
-      line = `◷ 缓存有效，还剩 ${fmtDuration(est.msLeft)} · 下一条消息约 ${fmtUsd(est.warmUsd)} 重读 ${fmtTokens(est.contextTokens)}${last ? ` · 上一条：你 ${fmtUsd(last.you)}，Claude ${last.estimated ? '≈' : ''}${fmtUsd(last.claude)}` : ''}`
+      line = `◷ 缓存有效，还剩 ${fmtDuration(est.msLeft)} · 下一条消息约 ${fmtMoney(est.warmUsd)} 重读 ${fmtTokens(est.contextTokens)}${last ? ` · 上一条：你 ${fmtMoney(last.you)}，Claude ${last.estimated ? '≈' : ''}${fmtMoney(last.claude)}` : ''}`
     } else {
       return next(e)
     }

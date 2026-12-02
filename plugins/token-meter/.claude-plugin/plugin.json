@@ -1,6 +1,6 @@
 {
   "name": "token-meter",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "显示每条消息用了多少用量：你的消息与 Claude 的回复，以 token、API 等价美元和套餐限额点数计，并带缓存倒计时和空闲惩罚。",
   "author": {
     "name": "Msxiaoxu"

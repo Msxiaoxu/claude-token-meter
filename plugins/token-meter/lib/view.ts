@@ -14,6 +14,7 @@ import type {
   MeterView,
 } from '../types/index.d.ts'
 import { priceFor } from './pricing.ts'
+import { priceActive } from './plan.ts'
 import type { ParsedTranscript } from './transcript.ts'
 import type { Exchange, ExchangeReport, Req, SessionReport, Ttl } from './usage.ts'
 import { analyzeSession, cacheWrites, promptTokens, requestCost, totalTokens, ZERO_TOKENS } from './usage.ts'
@@ -60,7 +61,7 @@ function detailOf(rep: ExchangeReport, unknownWrites: Ttl): MeterReq[] {
       write: cacheWrites(r.tokens),
       uncached: r.tokens.input,
       out: r.tokens.output,
-      usd: requestCost(r, priceFor, unknownWrites),
+      usd: requestCost(r, priceActive, unknownWrites),
     })
   }
   if (mains.length > MAX_DETAIL_MAIN) {
@@ -108,7 +109,7 @@ function aggregate(list: readonly Req[], kind: 'main' | 'agent', label: string, 
     write += cacheWrites(r.tokens)
     uncached += r.tokens.input
     out += r.tokens.output
-    usd += requestCost(r, priceFor, unknownWrites)
+    usd += requestCost(r, priceActive, unknownWrites)
     models.add(r.model)
   }
   return {
@@ -130,6 +131,11 @@ function toRow(rep: ExchangeReport, opts: { live: boolean; open: boolean; detail
     .filter(c => c.thread === 'main')
     .map(c => (c.reason ? { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd, reason: c.reason } : { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd }))
   const agentColds = rep.coldLater.filter(c => c.thread === 'agent')
+  // The exchange at Claude's own prices: what the subscription was charged, kept
+  // whatever plan the pane shows. Only the weekly share reads it, since the plan
+  // limits are measured in Claude dollars and a DeepSeek plan would shrink them.
+  let subUsd = 0
+  for (const r of rep.ex.reqs) subUsd += requestCost(r, priceFor, opts.unknownWrites)
   const row: MeterRow = {
     id: rep.ex.id,
     n: rep.ex.n,
@@ -139,6 +145,7 @@ function toRow(rep: ExchangeReport, opts: { live: boolean; open: boolean; detail
     you: rep.you.usd,
     claude: rep.claude.usd,
     total: rep.total.usd,
+    subUsd,
     youRead: rep.you.tokens.cacheRead,
     youWrite: cacheWrites(rep.you.tokens) + rep.you.tokens.input,
     out: rep.total.tokens.output,
@@ -238,7 +245,7 @@ function ownSpend(parsed: ParsedTranscript, ownSession: string | undefined, now:
  * out history a fork copied from another session.
  */
 export function buildTranscriptView(parsed: ParsedTranscript, ttlFallback: Ttl, now: number, ownSession?: string): MeterView {
-  const report = analyzeSession(parsed.exchanges, { price: priceFor, ttl: parsed.ttl ?? ttlFallback }, parsed.preamble)
+  const report = analyzeSession(parsed.exchanges, { price: priceActive, ttl: parsed.ttl ?? ttlFallback }, parsed.preamble)
   const ttl = report.mainTtl ?? parsed.ttl ?? ttlFallback
   const reps = report.reports
   const first = Math.max(0, reps.length - MAX_ROWS)
@@ -308,7 +315,7 @@ export function reqOfLive(r: LiveReq, sessionTtl: Ttl): Req {
 /** A row for usage no message of yours set off (a compaction's summary request). */
 function backgroundRow(r: LiveReq, ttl: Ttl): MeterRow {
   const req = reqOfLive(r, ttl)
-  const usd = requestCost(req, priceFor, ttl)
+  const usd = requestCost(req, priceActive, ttl)
   return {
     id: `bg-${r.key}`,
     n: 0,
@@ -449,7 +456,7 @@ export function withLive(
       reqs: l.reqs.map(r => reqOfLive(r, ttl)),
     }))
     const seed = reqOfLastMain(base?.lastMain, ttl)
-    const report = analyzeSession(exchanges, { price: priceFor, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
+    const report = analyzeSession(exchanges, { price: priceActive, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
     report.reports.forEach((rep, i) => {
       rows.push(toRow(rep, { live: true, open: !!fresh[i]?.open, detail: true, unknownWrites: ttl }))
     })
@@ -475,7 +482,7 @@ export function withLive(
       reqs: l.reqs.map(r => reqOfLive(r, ttl)),
     }
     const seed = reqOfLastMain(base?.lastMain, ttl)
-    const srep = analyzeSession([ex], { price: priceFor, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
+    const srep = analyzeSession([ex], { price: priceActive, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
     const rep = srep.reports[0]
     if (!rep) continue
     const mid = rep.coldLater.filter(c => c.thread === 'main').map(c => (c.reason ? { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd, reason: c.reason } : { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd }))

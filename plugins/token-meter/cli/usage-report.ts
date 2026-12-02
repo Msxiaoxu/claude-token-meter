@@ -18,11 +18,12 @@ import {
   estimateNext,
   fmtDuration,
   fmtTokens,
-  fmtUsd,
+  fmtMoney,
   promptTokens,
   requestCost,
 } from '../lib/usage.ts'
-import { modelLabel, PRICES_AS_OF, priceFor } from '../lib/pricing.ts'
+import { modelLabel, PRICES_AS_OF } from '../lib/pricing.ts'
+import { DEFAULT_PLAN, isPlanKey, PLANS, priceActive, setActivePlan } from '../lib/plan.ts'
 import type { SessionFile } from './sessions.ts'
 import { listSessions, loadSession, projectName, projectSlug, projectsRoot } from './sessions.ts'
 import { htmlReport } from './html-report.ts'
@@ -37,6 +38,7 @@ type Options = {
   detail?: number
   project?: string
   color: boolean
+  plan?: string
   help: boolean
 }
 
@@ -71,6 +73,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--detail') o.detail = Number(need(a, valueAfter(i++)))
     else if (a === '--project') o.project = need(a, valueAfter(i++))
     else if (a === '--no-color') o.color = false
+    else if (a === '--plan') o.plan = need(a, valueAfter(i++))
     else if (a === '--latest') o.target = undefined
     else if (!a.startsWith('-')) o.target = a
     else {
@@ -94,6 +97,8 @@ const HELP = `每条消息的用量，来自磁盘上的 Claude Code 会话转�
   --html <文件>      另外写出该会话的 HTML 报告
   --json             以 JSON 输出分析结果
   --no-color
+  --plan <表>        deepseek-flash（默认）| deepseek-pro | claude：
+                     按哪套价目把 token 折算成人民币
 
 各列的含义：
   你       你的消息之后第一次请求的输入部分：读取到此为止的对话加上你的
@@ -107,7 +112,7 @@ const HELP = `每条消息的用量，来自磁盘上的 Claude Code 会话转�
            部分：对话的一部分被重写
            已压缩、更短：有意重建，压缩之后或对话短了很多（回退）；无惩罚
            首条：会话的第一条消息
-  美元是按 API 标价折算的等价费用：比较消息的共同尺度，不是订阅实际收取的
+  人民币是按 API 标价折算的等价费用：比较消息的共同尺度，不是订阅实际收取的
   费用。价格为 ${PRICES_AS_OF}。
 `
 
@@ -236,7 +241,7 @@ function whyCold(c: { reason?: string; idleMs?: number }, ttl: string, midTurn =
 function printSession(file: SessionFile, o: Options): void {
   const { parsed } = loadSession(file)
   const ttl = parsed.ttl ?? '1h'
-  const report = analyzeSession(parsed.exchanges, { price: priceFor, ttl }, parsed.preamble)
+  const report = analyzeSession(parsed.exchanges, { price: priceActive, ttl }, parsed.preamble)
   const mainTtl = report.mainTtl ?? ttl
   if (o.html) {
     const out = resolve(o.html)
@@ -282,9 +287,9 @@ function printSession(file: SessionFile, o: Options): void {
         pad(timeOf(r.ex.at, multiDay), multiDay ? 14 : 6) + ' ' +
         pad(gap, 10, true) + ' ' +
         pad(cacheCell(r), 12) + ' ' +
-        pad(blue(fmtUsd(r.you.usd)), 8, true) + ' ' +
-        pad(orange((r.estimatedRequests ? '≈' : '') + fmtUsd(r.claude.usd)), 8, true) + ' ' +
-        pad(bold((r.estimatedRequests ? '≈' : '') + fmtUsd(r.total.usd)), 9, true) + ' ' +
+        pad(blue(fmtMoney(r.you.usd)), 8, true) + ' ' +
+        pad(orange((r.estimatedRequests ? '≈' : '') + fmtMoney(r.claude.usd)), 8, true) + ' ' +
+        pad(bold((r.estimatedRequests ? '≈' : '') + fmtMoney(r.total.usd)), 9, true) + ' ' +
         pad(barStr, 12) + ' ' +
         pad(requestsCell(r), 22) + ' ' +
         cut(originMark(r.ex.origin) + r.ex.prompt, msgW),
@@ -295,7 +300,7 @@ function printSession(file: SessionFile, o: Options): void {
         ' '.repeat(5) +
           warn(`▲ ${who}重写了 ${fmtTokens(r.cache.rewritten)} 个 token 的对话`) +
           dim(`（${whyCold(r.cache, mainTtl, false, r.ex.origin)}）：`) +
-          warn(`+${fmtUsd(r.cache.penaltyUsd)}`) +
+          warn(`+${fmtMoney(r.cache.penaltyUsd)}`) +
           dim('（比热缓存多）'),
       )
     }
@@ -305,19 +310,19 @@ function printSession(file: SessionFile, o: Options): void {
         ' '.repeat(5) +
           warn(`▲ 轮内重写了 ${fmtTokens(c.rewritten)} 个 token`) +
           dim(`（${whyCold(c, mainTtl, true)}）：`) +
-          warn(`+${fmtUsd(c.penaltyUsd)}`),
+          warn(`+${fmtMoney(c.penaltyUsd)}`),
       )
     }
     const inAgents = r.coldLater.filter(c => c.thread === 'agent')
     if (inAgents.length) {
       const usd = inAgents.reduce((s, c) => s + c.penaltyUsd, 0)
-      console.log(' '.repeat(5) + dim(`△ ${inAgents.length} 次代理请求遇到代理的 5 分钟缓存过期：+${fmtUsd(usd)}`))
+      console.log(' '.repeat(5) + dim(`△ ${inAgents.length} 次代理请求遇到代理的 5 分钟缓存过期：+${fmtMoney(usd)}`))
     }
   }
   console.log('')
   console.log(
-    `${bold('会话')} ${bold((parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.total.usd))} ${dim('API 等价费用')}  ·  ` +
-      `${blue('你')} ${fmtUsd(report.you.usd)}  ·  ${orange('Claude')} ${(parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.claude.usd)}  ·  ` +
+    `${bold('会话')} ${bold((parsed.estimatedOutputs ? '≈' : '') + fmtMoney(report.total.usd))} ${dim('API 等价费用')}  ·  ` +
+      `${blue('你')} ${fmtMoney(report.you.usd)}  ·  ${orange('Claude')} ${(parsed.estimatedOutputs ? '≈' : '') + fmtMoney(report.claude.usd)}  ·  ` +
       `${fmtTokens(sumTokens(report))} tokens，共 ${report.total.requests} 次请求`,
   )
   if (report.penaltyUsd > 0) {
@@ -330,20 +335,20 @@ function printSession(file: SessionFile, o: Options): void {
     if (others) parts.push(`${others} 轮非你发起`)
     if (report.midTurnColdCount) parts.push(`${report.midTurnColdCount} 次轮内`)
     if (report.agentColdCount) parts.push(`${report.agentColdCount} 次在代理内`)
-    console.log(warn(`▲ 过期缓存（${parts.join('，')}）比热缓存多花了 ${fmtUsd(report.penaltyUsd)}。`))
+    console.log(warn(`▲ 过期缓存（${parts.join('，')}）比热缓存多花了 ${fmtMoney(report.penaltyUsd)}。`))
   }
   if (parsed.preamble.length) console.log(dim(`（首条消息前的 ${parsed.preamble.length} 次请求没有对应行；其费用已计入会话合计。）`))
   if (parsed.estimatedOutputs) {
     console.log(dim(`≈ ${parsed.estimatedOutputs} 次代理请求在转录中的输出计数不完整（Claude Code 2.1.219-2.1.293）：其输出按写出的文本估算，可能偏低。`))
   }
-  const next = estimateNext(report.lastMain, Date.now(), mainTtl, priceFor, parsed.compactedAt)
+  const next = estimateNext(report.lastMain, Date.now(), mainTtl, priceActive, parsed.compactedAt)
   if (next.state !== 'none') {
     console.log(
       next.state === 'warm'
-        ? dim(`缓存还可保持 ${fmtDuration(next.msLeft)}：下一条消息重读 ${fmtTokens(next.contextTokens)} 个 token，约 ${fmtUsd(next.warmUsd)}。`)
+        ? dim(`缓存还可保持 ${fmtDuration(next.msLeft)}：下一条消息重读 ${fmtTokens(next.contextTokens)} 个 token，约 ${fmtMoney(next.warmUsd)}。`)
         : next.state === 'compacted'
           ? dim('会话在上次请求后已压缩：下一条消息将根据摘要重建缓存。')
-          : warn(`缓存已于 ${fmtDuration(next.idleMs - (mainTtl === '5m' ? 300_000 : 3_600_000))} 前过期：下一条消息将重写 ${fmtTokens(next.contextTokens)} 个 token，约 ${fmtUsd(next.coldUsd)}（热缓存：${fmtUsd(next.warmUsd)}）。`),
+          : warn(`缓存已于 ${fmtDuration(next.idleMs - (mainTtl === '5m' ? 300_000 : 3_600_000))} 前过期：下一条消息将重写 ${fmtTokens(next.contextTokens)} 个 token，约 ${fmtMoney(next.coldUsd)}（热缓存：${fmtMoney(next.warmUsd)}）。`),
     )
   }
   console.log(dim('你 = 读取对话 + 你的消息。Claude = 它的输出、工具调用、代理、顾问。--help 有说明。'))
@@ -375,7 +380,7 @@ function printDetail(report: SessionReport, n: number, ttl: '5m' | '1h'): void {
         pad(fmtTokens(t.cacheRead), 12, true) +
         pad(fmtTokens(t.cacheWrite5m + t.cacheWrite1h + t.cacheWriteUnknown), 13, true) +
         pad(fmtTokens(t.output), 9, true) +
-        pad(fmtUsd(requestCost(q, priceFor)), 10, true),
+        pad(fmtMoney(requestCost(q, priceActive)), 10, true),
     )
   }
 }
@@ -434,7 +439,7 @@ function printList(files: SessionFile[], o: Options, sortByPenalty: boolean, lim
     try {
       const { parsed } = loadSession(f)
       const ttl = parsed.ttl ?? '1h'
-      const rep = analyzeSession(parsed.exchanges, { price: priceFor, ttl }, parsed.preamble)
+      const rep = analyzeSession(parsed.exchanges, { price: priceActive, ttl }, parsed.preamble)
       let ownUsd = 0
       let ownPenalty = 0
       let ownCount = 0
@@ -449,7 +454,7 @@ function printList(files: SessionFile[], o: Options, sortByPenalty: boolean, lim
         count += 1
         if (seen.has(q.key)) continue
         seen.add(q.key)
-        ownUsd += requestCost(q, priceFor)
+        ownUsd += requestCost(q, priceActive)
         ownCount += 1
         if (q.estimated) ownEstimated += 1
       }
@@ -463,7 +468,7 @@ function printList(files: SessionFile[], o: Options, sortByPenalty: boolean, lim
           if (seen.has(q.key)) continue
           seen.add(q.key)
           fresh.add(q.key)
-          ownUsd += requestCost(q, priceFor)
+          ownUsd += requestCost(q, priceActive)
           if (q.estimated) ownEstimated += 1
         }
         ownCount += fresh.size
@@ -528,15 +533,15 @@ function printList(files: SessionFile[], o: Options, sortByPenalty: boolean, lim
     if (r.estimated) estimatedSessions += 1
     console.log(
       pad(r.f.id.slice(0, 8), 10) + ' ' + pad(cut(projectName(r.f.project), 18), 18) + ' ' + pad(timeOf(r.last, true), 14) + ' ' +
-        pad(String(r.msgs), 5, true) + ' ' + pad(bold((r.estimated ? '≈' : '') + fmtUsd(r.usd)), 9, true) + ' ' +
-        pad(r.penalty > 0 ? warn(fmtUsd(r.penalty)) : dim('-'), 9, true) + ' ' + pad(r.cold ? String(r.cold) : dim('-'), 6, true) + '  ' +
+        pad(String(r.msgs), 5, true) + ' ' + pad(bold((r.estimated ? '≈' : '') + fmtMoney(r.usd)), 9, true) + ' ' +
+        pad(r.penalty > 0 ? warn(fmtMoney(r.penalty)) : dim('-'), 9, true) + ' ' + pad(r.cold ? String(r.cold) : dim('-'), 6, true) + '  ' +
         (r.isCopy ? dim('（延续较早的会话） ') : '') + cut(r.title, titleW),
     )
   }
   const scope = limit !== undefined && rows.length > shown.length ? `${shown.length}/${rows.length}` : String(shown.length)
   console.log('')
   console.log(
-    `${scope} 个会话  ·  ${bold(fmtUsd(usd))} API 等价费用  ·  过期缓存损失 ${warn(fmtUsd(penalty))}：对话内 ${cold} 次冷启动，代理内 ${agentCold} 次` +
+    `${scope} 个会话  ·  ${bold(fmtMoney(usd))} API 等价费用  ·  过期缓存损失 ${warn(fmtMoney(penalty))}：对话内 ${cold} 次冷启动，代理内 ${agentCold} 次` +
       dim(copies ? `\n${copies} 个会话延续了更早的会话（恢复或分支）：重复了其历史，因此行中只计新增部分。` : '') +
       dim(estimatedSessions ? `\n≈ ${estimatedSessions} 个会话包含转录记录不完整的代理输出（Claude Code 2.1.219 至 2.1.293）：按写出的文本估算，可能偏低。` : ''),
   )
@@ -547,6 +552,7 @@ function printList(files: SessionFile[], o: Options, sortByPenalty: boolean, lim
 function main(): void {
   const o = parseArgs(process.argv.slice(2))
   useColor = o.color
+  setActivePlan(isPlanKey(o.plan) ? o.plan : DEFAULT_PLAN)
   if (o.help) {
     console.log(HELP)
     return

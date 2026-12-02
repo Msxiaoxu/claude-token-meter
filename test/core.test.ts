@@ -5,7 +5,8 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { htmlReport } from '../plugins/token-meter/cli/html-report.ts'
-import { normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { deepseekRates, isPeak, nextSwitch, normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { setActivePlan } from '../plugins/token-meter/lib/plan.ts'
 import { parseTranscript } from '../plugins/token-meter/lib/transcript.ts'
 import type { Req } from '../plugins/token-meter/lib/usage.ts'
 import {
@@ -13,7 +14,7 @@ import {
   estimateNext,
   fmtDuration,
   fmtTokens,
-  fmtUsd,
+  fmtMoney,
   judgeRequest,
   limitDeltas,
   requestCost,
@@ -696,11 +697,13 @@ describe('the next message and plan limits', () => {
 })
 
 describe('formatting', () => {
-  test('dollars, tokens and durations read naturally', () => {
-    assert.equal(fmtUsd(0.004), '<$0.01')
-    assert.equal(fmtUsd(0.31), '$0.31')
-    assert.equal(fmtUsd(12.4), '$12.4')
-    assert.equal(fmtUsd(1234), '$1,234')
+  test('yuan, tokens and durations read naturally', () => {
+    assert.equal(fmtMoney(0), '¥0')
+    assert.equal(fmtMoney(0.00001), '<¥0.001')
+    assert.equal(fmtMoney(0.004), '¥0.027')
+    assert.equal(fmtMoney(0.31), '¥2.08')
+    assert.equal(fmtMoney(12.4), '¥83.2')
+    assert.equal(fmtMoney(1234), '¥8,280')
     assert.equal(fmtTokens(950), '950')
     assert.equal(fmtTokens(12_345), '12k')
     assert.equal(fmtTokens(1_420_000), '1.42M')
@@ -711,6 +714,10 @@ describe('formatting', () => {
 })
 
 // ---------------------------------------------------------------- the view
+
+// The view prices with whichever plan is selected; these fixtures are built
+// with Claude's own rates, so pin the plan for the whole file.
+setActivePlan('claude')
 
 describe('the view the mod draws', () => {
   test('live exchanges after the transcript are added, with the plan points recorded live', () => {
@@ -1127,5 +1134,68 @@ describe('the weekly share estimate', () => {
     const b: ChatLedger = { id: 'b', at: T0 + 3 * MIN, spend: [], seen: [{ first: T0 + 2 * MIN, last: T0 + 90_000, pct: 42, resets }] }
     assert.deepEqual(calibrate([a, b], T0 + 5 * MIN).latest, { pct: 42, resets, at: T0 + 2 * MIN })
     assert.equal(calibrate([], T0).latest, undefined)
+  })
+})
+
+// ---------------------------------------------------------------- DeepSeek pricing
+
+describe('DeepSeek prices', () => {
+  // 2026-12-02 is a Wednesday; 2026-12-05 a Saturday.
+  const peakAt = Date.UTC(2026, 11, 2, 2, 0) // 10:00 Beijing, inside 09:00-12:00
+  const offAt = Date.UTC(2026, 11, 2, 5, 0) // 13:00 Beijing, between the windows
+  const weekendAt = Date.UTC(2026, 11, 5, 2, 0)
+  const holidayAt = Date.UTC(2026, 9, 2, 2, 0) // 国庆
+
+  test('peak windows are 01:00-04:00 and 06:00-10:00 UTC on working days', () => {
+    assert.equal(isPeak(peakAt), true)
+    assert.equal(isPeak(offAt), false)
+    assert.equal(isPeak(Date.UTC(2026, 11, 2, 0, 59)), false)
+    assert.equal(isPeak(Date.UTC(2026, 11, 2, 1, 0)), true)
+    assert.equal(isPeak(Date.UTC(2026, 11, 2, 4, 0)), false)
+    assert.equal(isPeak(Date.UTC(2026, 11, 2, 6, 0)), true)
+    assert.equal(isPeak(Date.UTC(2026, 11, 2, 10, 0)), false)
+  })
+
+  test('weekends and public holidays are off-peak all day', () => {
+    assert.equal(isPeak(weekendAt), false)
+    assert.equal(isPeak(holidayAt), false)
+  })
+
+  test('the next switch lands on the boundary that changes the rate', () => {
+    const n = nextSwitch(peakAt)
+    assert.equal(n.peak, false)
+    assert.equal(n.at, Date.UTC(2026, 11, 2, 4, 0))
+    assert.equal(nextSwitch(offAt).peak, true)
+  })
+
+  test('flash and pro charge hit, miss and output separately, doubled at peak', () => {
+    const off = deepseekRates('flash', offAt)
+    assert.equal(off.cacheRead, 0.003)
+    assert.equal(off.input, 0.15)
+    assert.equal(off.output, 0.6)
+    const on = deepseekRates('flash', peakAt)
+    assert.equal(on.cacheRead, 0.006)
+    assert.equal(on.input, 0.3)
+    assert.equal(on.output, 1.2)
+    const pro = deepseekRates('pro', offAt)
+    assert.equal(pro.cacheRead, 0.022)
+    assert.equal(pro.input, 0.66)
+    assert.equal(pro.output, 1.98)
+    // A cache write is input that missed: no separate surcharge.
+    assert.equal(off.cacheWrite5m, off.input)
+    assert.equal(off.cacheWrite1h, off.input)
+  })
+
+  test('the pane prices the same requests under the selected plan', () => {
+    const t = parseTranscript(lines(prompt(T0, 'first'), reply(T0 + 1000, 'a', { read: 200_000, w1h: 2_000, out: 1_500 })))
+    setActivePlan('claude')
+    const claude = buildTranscriptView(t, '1h', T0 + 2_000)
+    setActivePlan('deepseek-flash')
+    const flash = buildTranscriptView(t, '1h', T0 + 2_000)
+    setActivePlan('claude')
+    // The same tokens, a much cheaper table; the subscription total stays put.
+    assert.ok(flash.totals.usd > 0)
+    assert.ok(flash.totals.usd < claude.totals.usd)
+    assert.equal(flash.rows[0]!.subUsd.toFixed(9), claude.rows[0]!.total.toFixed(9))
   })
 })

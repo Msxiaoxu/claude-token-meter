@@ -109,6 +109,10 @@ export function findEntry(model: string): Entry | undefined {
 
 /** The rates a request is billed at, by model, fast mode, prompt size and inference region. */
 export function priceFor(model: string, q: PriceQuery = {}): PricedRates {
+  // A chat that runs DeepSeek directly through the Anthropic-compatible API
+  // reports DeepSeek ids: price those from DeepSeek's own card, not a fallback.
+  const tier = deepseekTierOf(model)
+  if (tier) return deepseekRates(tier, q.at ?? Date.now())
   const entry = findEntry(model)
   const e = entry ?? FALLBACK
   const fast = q.fast || normalizeModel(model).fast
@@ -133,9 +137,129 @@ export const WEB_SEARCH_USD = 0.01
 /** A short display name for a model id. */
 /** A model's display name; one missing from the price table says how it was priced. */
 export function modelLabel(model: string): string {
+  const tier = deepseekTierOf(model)
+  if (tier) return DEEPSEEK_NAMES[tier]
   const e = findEntry(model)
   if (e) return e.label
   return !model || model === 'mixed' ? (model === 'mixed' ? '多个模型' : model) : `${model}（不在价格表中：按 Opus 5.5 计价）`
 }
 
 export const PRICES_AS_OF = '2026 年 11 月'
+
+// ---------------------------------------------------------------- DeepSeek
+
+// DeepSeek's own list prices, USD per million tokens, off-peak. Peak is exactly
+// double on every line, which is how DeepSeek publishes it.
+//
+// Source: https://api-docs.deepseek.com/quick_start/pricing (fetched 2026-12-01).
+// Cache hits are billed at the hit rate, everything else reading the prompt
+// (cache misses, and the tokens a request writes into the cache) at the miss
+// rate. DeepSeek has no separate cache-write charge: a write is simply input
+// that missed.
+//
+// Peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday, excluding
+// Chinese public holidays; every other hour, and whole weekends and holidays,
+// are off-peak. In Beijing time that is 09:00-12:00 and 14:00-18:00 on working
+// days.
+
+export type DeepSeekTier = 'flash' | 'pro'
+
+const DEEPSEEK: Record<DeepSeekTier, { hit: number; miss: number; out: number }> = {
+  flash: { hit: 0.003, miss: 0.15, out: 0.6 },
+  pro: { hit: 0.022, miss: 0.66, out: 1.98 },
+}
+
+export const DEEPSEEK_NAMES: Record<DeepSeekTier, string> = {
+  flash: 'DeepSeek V4.1 Flash',
+  pro: 'DeepSeek V4 Pro',
+}
+
+/** DeepSeek's model ids, for reading a transcript that ran one directly. */
+const DEEPSEEK_IDS: Record<string, DeepSeekTier> = {
+  'deepseek-flash': 'flash',
+  'deepseek-chat': 'flash',
+  'deepseek-v4-flash': 'flash',
+  'deepseek-v4.1-flash': 'flash',
+  'deepseek-v4-flash-vision-exp': 'flash',
+  'deepseek-v4-pro': 'pro',
+  'deepseek-reasoner': 'pro',
+}
+
+/**
+ * Chinese public holidays in 2026 (Beijing dates), per the State Council
+ * notice of 2025-11-04. DeepSeek charges off-peak for the whole of these days,
+ * weekends included in the ranges. Add the next year's dates here.
+ */
+const CN_HOLIDAY_RANGES: readonly [string, string][] = [
+  ['2026-01-01', '2026-01-03'], // 元旦
+  ['2026-02-15', '2026-02-23'], // 春节
+  ['2026-04-04', '2026-04-06'], // 清明
+  ['2026-05-01', '2026-05-05'], // 劳动节
+  ['2026-06-19', '2026-06-21'], // 端午
+  ['2026-09-25', '2026-09-27'], // 中秋
+  ['2026-10-01', '2026-10-07'], // 国庆
+]
+
+const CN_HOLIDAYS: ReadonlySet<string> = (() => {
+  const days = new Set<string>()
+  const day = 86_400_000
+  for (const [from, to] of CN_HOLIDAY_RANGES) {
+    const end = Date.parse(`${to}T00:00:00Z`)
+    for (let t = Date.parse(`${from}T00:00:00Z`); t <= end; t += day) {
+      days.add(new Date(t).toISOString().slice(0, 10))
+    }
+  }
+  return days
+})()
+
+/** The Beijing calendar date of an instant, as YYYY-MM-DD. */
+export function beijingDate(at: number): string {
+  return new Date(at + 8 * 3_600_000).toISOString().slice(0, 10)
+}
+
+/** Whether DeepSeek bills this instant at its peak rate. */
+export function isPeak(at: number): boolean {
+  const d = new Date(at)
+  const day = d.getUTCDay()
+  if (day === 0 || day === 6) return false
+  if (CN_HOLIDAYS.has(beijingDate(at))) return false
+  const h = d.getUTCHours()
+  return (h >= 1 && h < 4) || (h >= 6 && h < 10)
+}
+
+/** When the next peak/off-peak switch happens, and which state begins then. */
+export function nextSwitch(at: number): { at: number; peak: boolean } {
+  const hour = 3_600_000
+  const now = isPeak(at)
+  let t = Math.floor(at / hour) * hour + hour
+  // At worst a long holiday: a week of hourly checks is cheap and always lands.
+  for (let i = 0; i < 24 * 10; i++, t += hour) {
+    if (isPeak(t) !== now) return { at: t, peak: !now }
+  }
+  return { at: at + 7 * 24 * hour, peak: !now }
+}
+
+/** DeepSeek's rates for one request, at `at`: hit/miss input, output, doubled in peak hours. */
+export function deepseekRates(tier: DeepSeekTier, at: number): PricedRates {
+  const card = DEEPSEEK[tier]
+  const peak = isPeak(at)
+  const x = peak ? 2 : 1
+  const miss = round(card.miss * x)
+  return {
+    input: miss,
+    output: round(card.out * x),
+    cacheRead: round(card.hit * x),
+    // A cache write is input that missed: billed at the miss rate, no surcharge.
+    cacheWrite5m: miss,
+    cacheWrite1h: miss,
+    known: true,
+    label: `${DEEPSEEK_NAMES[tier]} · ${peak ? '忙时' : '闲时'}`,
+  }
+}
+
+/** The DeepSeek tier a model id belongs to, if it is one. */
+export function deepseekTierOf(model: string): DeepSeekTier | undefined {
+  const id = normalizeModel(model).id
+  return DEEPSEEK_IDS[id]
+}
+
