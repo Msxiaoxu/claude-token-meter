@@ -15,23 +15,23 @@ export type DemoPane = { view: MeterView; calib: WeeklyState; measure: MeasureSt
 
 /** The made-up chat's messages: what was asked, what it cost, and how much of that was your message. */
 const MESSAGES: { prompt: string; total: number; you: number; reqs: number; agentReqs?: number; agents?: number }[] = [
-  { prompt: 'Sketch a per-message usage meter', total: 12.4, you: 0.9, reqs: 14 },
-  { prompt: 'Split each message into you and Claude', total: 8.6, you: 0.7, reqs: 9 },
-  { prompt: 'Draw the cost chart', total: 31.2, you: 1.6, reqs: 22, agentReqs: 18, agents: 2 },
-  { prompt: 'Why did that one cost so much?', total: 46.8, you: 21.0, reqs: 16 },
-  { prompt: 'Add a countdown for the cache', total: 9.4, you: 0.8, reqs: 10 },
-  { prompt: 'Estimate the weekly share', total: 52.3, you: 2.1, reqs: 31, agentReqs: 24, agents: 3 },
-  { prompt: 'Pool the estimate across chats', total: 38.7, you: 1.9, reqs: 26 },
-  { prompt: 'Split the weekly bar by chat', total: 21.5, you: 1.3, reqs: 18 },
-  { prompt: 'Give each chat its own color', total: 14.9, you: 1.1, reqs: 12 },
-  { prompt: 'Take a screenshot for the README', total: 12.2, you: 1.0, reqs: 11 },
+  { prompt: '勾画一个按消息统计的用量计', total: 12.4, you: 0.9, reqs: 14 },
+  { prompt: '把每条消息拆成你与 Claude 两部分', total: 8.6, you: 0.7, reqs: 9 },
+  { prompt: '画出费用图表', total: 31.2, you: 1.6, reqs: 22, agentReqs: 18, agents: 2 },
+  { prompt: '为什么那条这么贵？', total: 46.8, you: 21.0, reqs: 16 },
+  { prompt: '给缓存加一个倒计时', total: 9.4, you: 0.8, reqs: 10 },
+  { prompt: '估算每周占比', total: 52.3, you: 2.1, reqs: 31, agentReqs: 24, agents: 3 },
+  { prompt: '在多个对话间共享估算', total: 38.7, you: 1.9, reqs: 26 },
+  { prompt: '把每周条按对话拆分', total: 21.5, you: 1.3, reqs: 18 },
+  { prompt: '让每个对话有自己的颜色', total: 14.9, you: 1.1, reqs: 12 },
+  { prompt: '给 README 截一张图', total: 12.2, you: 1.0, reqs: 11 },
 ]
 
 /** The other chats on the made-up computer this week. */
 const OTHERS: { id: string; title: string; usd: number; daysAgo: number }[] = [
-  { id: 'demo-chat-a', title: 'Fix the flaky parser test', usd: 120, daysAgo: 3 },
-  { id: 'demo-chat-b', title: 'Write the release notes', usd: 80, daysAgo: 2 },
-  { id: 'demo-chat-c', title: 'Plan the next milestone', usd: 45, daysAgo: 1 },
+  { id: 'demo-chat-a', title: '修好不稳定的解析器测试', usd: 120, daysAgo: 3 },
+  { id: 'demo-chat-b', title: '写发布说明', usd: 80, daysAgo: 2 },
+  { id: 'demo-chat-c', title: '规划下一个里程碑', usd: 45, daysAgo: 1 },
 ]
 
 /** The cold message: you were away 2h 13m, past the 1-hour cache. */

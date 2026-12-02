@@ -1,151 +1,151 @@
-# How Claude Code usage works (and why it spikes)
+# Claude Code 的用量如何运作（以及为何会飙升）
 
-Everything below was checked against Anthropic's own documentation in November 2026, for Claude Code 2.1.321. Links point to the source of each claim. Where Anthropic doesn't say something, this page says so instead of guessing.
+以下内容于 2026 年 11 月对照 Anthropic 自己的文档核实，针对 Claude Code 2.1.321。链接指向每条说法的出处。Anthropic 没有说明的地方，本文如实说明，而不是猜测。
 
-## 1. Every message re-sends the whole conversation
+## 1. 每条消息都会重发整个对话
 
-The model has no memory between requests. Each request Claude Code makes carries:
+模型在请求之间没有记忆。Claude Code 发出的每个请求都携带：
 
-- the system prompt and the tool definitions;
-- the whole conversation so far;
-- the new part.
+- 系统提示和工具定义；
+- 到目前为止的整个对话；
+- 新的部分。
 
-One message from you usually sets off many requests. Claude reads, calls a tool, reads the result (another request), and so on until it answers. Subagents, workflow agents and the advisor make requests of their own.
+你的一条消息通常触发许多请求。Claude 阅读、调用工具、读取结果（又一个请求），如此直到回答。子代理、工作流代理和顾问也各自发出请求。
 
-The API reports four token counts for each request:
+API 为每个请求报告四个 token 计数：
 
-| Count | What it is |
+| 计数 | 含义 |
 | --- | --- |
-| `input_tokens` | the part that was neither read from nor written to the cache |
-| `cache_read_input_tokens` | the part the prompt cache served |
-| `cache_creation_input_tokens` | the part written into the cache (split into 5-minute and 1-hour lifetimes) |
-| `output_tokens` | what Claude wrote, thinking included |
+| `input_tokens` | 既未从缓存读取、也未写入缓存的部分 |
+| `cache_read_input_tokens` | 提示缓存提供的部分 |
+| `cache_creation_input_tokens` | 写入缓存的部分（分为 5 分钟和 1 小时寿命） |
+| `output_tokens` | Claude 写出的内容，含思考 |
 
-([prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching))
+（[提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)）
 
-## 2. The prompt cache, and why it matters so much
+## 2. 提示缓存，以及它为何如此重要
 
-The rates, relative to the normal input price of the model ([pricing](https://platform.claude.com/docs/en/about-claude/pricing)):
+各费率，相对于模型的正常输入价（[定价](https://platform.claude.com/docs/en/about-claude/pricing)）：
 
-| | Rate |
+| | 费率 |
 | --- | --- |
-| Reading from the cache | 0.1× on most models. 0.05× on Opus 5.5 and Sonnet 5.5, and 0.025× on Fable/Mythos 5.1 and 5.2. |
-| Writing to the cache, 5-minute lifetime | 1.25× |
-| Writing to the cache, 1-hour lifetime | 2× |
+| 从缓存读取 | 多数模型 0.1×。Opus 5.5 和 Sonnet 5.5 为 0.05×，Fable/Mythos 5.1 和 5.2 为 0.025×。 |
+| 写入缓存，5 分钟寿命 | 1.25× |
+| 写入缓存，1 小时寿命 | 2× |
 
-So the same conversation costs:
+所以同一段对话：
 
-- **20× more** to write again than to read on most models;
-- **40× more** on Opus 5.5 and Sonnet 5.5;
-- **80× more** on Fable 5.1 and 5.2.
+- 在多数模型上，重写比读取贵 **20 倍**；
+- Opus 5.5 和 Sonnet 5.5 上贵 **40 倍**；
+- Fable 5.1 和 5.2 上贵 **80 倍**。
 
-That's all at the 1-hour rate. A 300,000-token conversation on Opus 5.5 costs about $0.06 to read from the cache and $2.40 to write back into it, in API dollars.
+以上都按 1 小时费率。300,000 token 的对话在 Opus 5.5 上，从缓存读取约 $0.06，写回缓存约 $2.40（API 美元）。
 
-**How long the cache lasts** ([which TTL each request gets](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)):
+**缓存能保持多久**（[每个请求拿到哪种 TTL](https://code.claude.com/docs/en/prompt-caching#which-ttl-each-request-gets)）：
 
-- **On a subscription, within your plan's included usage, the main conversation gets the 1-hour cache.**
-- With an API key, a cloud provider, or once you're drawing on usage credits (overage), it gets 5 minutes.
-- Subagents, workflows, forks, compaction and session titles get 5 minutes even on a subscription.
-- You can change this with `promptCacheTtl`, `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` and `FORCE_PROMPT_CACHING_5M` ([choose the TTL yourself](https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself)).
+- **在订阅上、套餐包含的用量范围内，主对话获得 1 小时缓存。**
+- 用 API key、云提供商，或一旦动用用量额度（overage），则是 5 分钟。
+- 子代理、工作流、分支、压缩和会话标题即使订阅也是 5 分钟。
+- 可以用 `promptCacheTtl`、`CLAUDE_CODE_PROMPT_CACHE_TTL`、`ENABLE_PROMPT_CACHING_1H` 和 `FORCE_PROMPT_CACHING_5M` 改变它（[自己选择 TTL](https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself)）。
 
-**What keeps it warm.** Every request that reads the cache restarts the timer, for free. The lifetime counts from the **start** of a request, so a very long response eats into it too ([prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)).
+**什么让它保持有效。** 每个读取缓存的请求都会免费重启计时器。寿命从请求的**开始**算起，所以很长的响应也会吃掉它（[提示缓存](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)）。
 
-**What happens when you come back late.** "Your first message after a break longer than the cache lifetime misses the cache and reprocesses your full context" ([costs](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)). The usage meter shows this on the message that paid for it, and the band above the prompt counts down so you can see it coming.
+**回来晚了会怎样。** "休息超过缓存寿命之后的第一条消息会错过缓存，并重新处理你的整个上下文"（[费用](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)）。用量计把它显示在为此付钱的那条消息上，输入框上方的状态带会倒计时，让你提前看到。
 
-**Other things that throw the cache away** ([actions that invalidate the cache](https://code.claude.com/docs/en/prompt-caching#actions-that-invalidate-the-cache)):
+**其他会扔掉缓存的操作**（[使缓存失效的操作](https://code.claude.com/docs/en/prompt-caching#actions-that-invalidate-the-cache)）：
 
-- switching models, including plan-mode model switches and automatic fallback;
-- changing effort, on most models (with an API key or a subscription, Fable 5.1 and later, Opus 5.5, Sonnet 5.5 and Haiku 5.5 keep the cache);
-- toggling fast mode: fast and standard speed keep separate caches, so the first time you turn it on the next request reads the whole conversation uncached, and each later toggle reads whatever the other speed hasn't cached;
-- adding or removing MCP servers or tools, but only when tool search is off or unavailable (by default MCP tools sit behind tool search, which keeps the first request's tool list, so these changes keep the cache);
-- compaction;
-- dropping old images;
-- the first conversation after a Claude Code update.
+- 切换模型，包括计划模式的模型切换和自动回退；
+- 调整力度，在多数模型上会（用 API key 或订阅时，Fable 5.1 及以后、Opus 5.5、Sonnet 5.5 和 Haiku 5.5 保留缓存）；
+- 切换快速模式：快速和标准速度各有缓存，所以第一次打开时下一个请求会未缓存地读取整个对话，此后每次切换只读取另一种速度没有缓存的部分；
+- 增删 MCP 服务器或工具，但只在工具搜索关闭或不可用时（默认 MCP 工具在工具搜索后面，它保留第一个请求的工具列表，所以这些改动保留缓存）；
+- 压缩；
+- 丢弃旧图片；
+- Claude Code 更新后的第一个对话。
 
-These keep the cache: editing files or CLAUDE.md, changing permission mode, invoking skills, `/rewind`, and spawning subagents.
+这些保留缓存：编辑文件或 CLAUDE.md、更换权限模式、调用技能、`/rewind`、以及启动子代理。
 
-## 3. Compaction and idle compaction
+## 3. 压缩与空闲压缩
 
-**Compaction.** When a conversation fills the context window, Claude Code summarizes it ([how compaction works](https://code.claude.com/docs/en/prompt-caching#compacting-the-conversation)).
+**压缩。** 当对话填满上下文窗口，Claude Code 会总结它（[压缩如何工作](https://code.claude.com/docs/en/prompt-caching#compacting-the-conversation)）。
 
-- The summary is **a separate request that re-reads the conversation**. It's cheap while the cache is warm and expensive when it isn't.
-- After compaction, the next request writes the new, much shorter context into the cache.
-- The summary request isn't written to the session's transcript. The usage meter records it live and shows it as a row of its own.
+- 总结是**一个重读对话的独立请求**。缓存热时便宜，不热时昂贵。
+- 压缩之后，下一个请求把新的、短得多的上下文写入缓存。
+- 总结请求不会写入会话的转录。用量计实时记录它，并作为单独一行显示。
 
-**Idle compaction** is on by default (`idleCompaction`; [settings](https://code.claude.com/docs/en/settings-reference#idlecompaction)). It runs only when all of these hold:
+**空闲压缩**默认开启（`idleCompaction`；[设置](https://code.claude.com/docs/en/settings-reference#idlecompaction)）。只有以下条件全部成立时才运行：
 
-- the conversation is on the **1-hour cache**;
-- auto-compact is on;
-- the conversation has reached **200,000 tokens** (`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`, minimum 100,000);
-- about an hour has passed and the computer stays awake.
+- 对话在 **1 小时缓存**上；
+- 自动压缩开启；
+- 对话达到 **200,000 token**（`CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS`，最小 100,000）；
+- 约一小时过去，且电脑保持唤醒。
 
-It summarizes the conversation so your next message sends the summary instead of everything. In the desktop app the notice reads "Compacted using a summary written while you were away" ([changelog 2.1.314](https://code.claude.com/docs/en/changelog)).
+它总结对话，好让你的下一条消息发送摘要而不是全部内容。桌面应用里的提示是 "Compacted using a summary written while you were away"（[更新日志 2.1.314](https://code.claude.com/docs/en/changelog)）。
 
-What that means in practice:
+实际意味着什么：
 
-- It doesn't help conversations under the threshold.
-- The summary itself costs some usage ([background token usage](https://code.claude.com/docs/en/costs#background-token-usage)).
-- To turn it off, set `"idleCompaction": false`.
+- 对低于阈值的对话没有帮助。
+- 总结本身也要花一些用量（[后台 token 用量](https://code.claude.com/docs/en/costs#background-token-usage)）。
+- 想关掉，设置 `"idleCompaction": false`。
 
-## 4. A question left waiting for hours
+## 4. 一个问题等了几小时
 
-The docs don't cover this case directly, but the rules above settle it. If Claude asks you something, or waits for a permission, and you answer after the cache has lapsed, the request after your answer re-writes the conversation. It's the same cost as coming back to a new message, just inside a turn. The usage meter flags these as "mid-turn wait"; a lapse inside a turn with another cause (the model changed, or the cache missed within minutes) is labelled with that cause instead.
+文档没有直接覆盖这种情况，但上面的规则已经决定了。如果 Claude 问你什么，或在等权限，而你在缓存过期后才回答，那么你回答之后的请求会重写对话。代价与回来发一条新消息相同，只是发生在轮内。用量计把这些标记为"轮内等待"；轮内有其他原因的过期（模型切换，或几分钟内缓存未命中）则按该原因标注。
 
-## 5. Usage you didn't ask for
+## 5. 你没要求的用量
 
-These can use tokens while you're idle ([costs](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)):
+这些会在你空闲时使用 token（[费用](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)）：
 
-- session recap;
-- idle compaction;
-- prompt suggestions (mostly cache reads);
-- scheduled tasks and loops (each sends your full context);
-- goal check-ins;
-- messages from other sessions;
-- background agents and workflows.
+- 会话回顾（session recap）；
+- 空闲压缩；
+- 提示建议（多为缓存读取）；
+- 定时任务和循环（每次都发送你的完整上下文）；
+- 目标检查（goal check-ins）；
+- 来自其他会话的消息；
+- 后台代理和工作流。
 
-## 6. How this maps to plan limits
+## 6. 这与套餐限额如何对应
 
-Anthropic publishes **no formula** for how tokens count against the Pro, Max or Ultra limits. What they do say:
+Anthropic **没有公布公式**说明 token 如何计入 Pro、Max 或 Ultra 限额。他们说的是：
 
-- **Limit structure.**
-  - Pro and Max have a 5-hour session limit and a weekly limit.
-  - Ultra has a weekly limit, and verified Ultra accounts have no 5-hour limit.
-  - Max and Ultra also have a separate weekly limit for Fable.
-  - Claude and Claude Code share all of these ([help center](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan)).
-- **What drives usage.** "Your usage is affected by several factors, including the length and complexity of your conversations, the features you use, which Claude model you're chatting with, and the effort level you've selected" ([usage and length limits](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work)).
-- **Caching on a subscription.** Writing about Claude Code's caching on a subscription: "You don't see these prices directly, but the same requests are what draw down your limits" ([claude.com](https://claude.com/resources/articles/maximizing-the-value-of-your-claude-code-sessions)).
-- **Cached re-reads still count.** Re-reading history from the cache still draws usage, at the cached rate ([costs](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)).
+- **限额结构。**
+  - Pro 和 Max 有 5 小时会话限额和每周限额。
+  - Ultra 有每周限额，已验证的 Ultra 账户没有 5 小时限额。
+  - Max 和 Ultra 还有 Fable 单独的每周限额。
+  - Claude 和 Claude Code 共享所有这些（[帮助中心](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-or-max-plan)）。
+- **什么驱动用量。** "你的用量受多种因素影响，包括对话的长度和复杂度、你使用的功能、你在和哪个 Claude 模型聊天，以及你选择的力度"（[用量与长度限制](https://support.claude.com/en/articles/11647753-how-do-usage-and-length-limits-work)）。
+- **订阅上的缓存。** 关于订阅上 Claude Code 缓存的文章写道："你不会直接看到这些价格，但正是同样的请求在消耗你的限额"（[claude.com](https://claude.com/resources/articles/maximizing-the-value-of-your-claude-code-sessions)）。
+- **缓存的重复读取仍然计入。** 从缓存重读历史仍然消耗用量，按缓存费率（[费用](https://code.claude.com/docs/en/costs#why-usage-climbs-in-a-long-session)）。
 
-That's why the meter shows **tokens** as the API reported them (except requests whose transcript kept only part of the output count, mostly agent requests from Claude Code 2.1.219 to 2.1.293: those are estimated from the text written, likely low, and marked ≈), **API-equivalent dollars** priced from those tokens at list rates as a common scale, and the **plan-limit change** Claude Code itself measured around each message. The plan-limit change is never derived from tokens.
+这就是为什么用量计显示 **token**（以 API 报告为准；转录只保留部分输出计数的请求除外，多为 Claude Code 2.1.219 至 2.1.293 的代理请求：这些按写出的文本估算，可能偏低，标记为 ≈）、按标价从这些 token 算出的 **API 等价美元**（作为共同尺度），以及 Claude Code 自己在每条消息前后实测的**套餐限额变化**。套餐限额变化永不从 token 推导。
 
-The one figure that turns dollars into plan points is the **estimated weekly share** ("≈0.12% weekly"), and it's marked ≈. With no published formula, it doesn't use one. It measures your own: how far your weekly reading stepped up against what your chats on this computer spent in the meantime. That assumes your plan counts usage in proportion to API prices, and it runs high when something it can't see (claude.ai, the phone, another computer) uses your account at the same time. The [README](../README.md#reading-the-numbers) explains it.
+唯一把美元变成套餐点数的数字是**估算的每周占比**（"≈0.12% 每周"），它标记为 ≈。既然没有公布的公式，它就不用公式。它测量你自己的：你的每周读数上了多少台阶，对照这期间这台电脑上的对话花了多少。这假设你的套餐按 API 价格的比例计量用量；当它看不到的东西（claude.ai、手机、另一台电脑）同时使用你的账户时，它会偏高。[README](../README.md#如何解读这些数字) 有解释。
 
-## 7. What already existed (November 2026)
+## 7. 已经存在的东西（2026 年 11 月）
 
-**Built in:**
+**内置：**
 
-- `/usage` (also `/cost`, `/stats`) shows session totals, with a "Prompt cache (main)" line that counts misses for the session.
-- The status line gets cache fields (`prompt_cache.warm`, `recache_tokens_if_cold`, ...) for terminal scripts.
-- The desktop app shows context and plan rings.
-- The VS Code extension has a prompt-cache clock. The desktop app has none.
+- `/usage`（还有 `/cost`、`/stats`）显示会话合计，并有一行 "Prompt cache (main)" 统计会话的未命中。
+- 状态行给终端脚本提供缓存字段（`prompt_cache.warm`、`recache_tokens_if_cold` 等）。
+- 桌面应用显示上下文和套餐圆环。
+- VS Code 扩展有一个提示缓存时钟。桌面应用没有。
 
-**Community mods in the plugin directory:**
+**插件目录里的社区模组：**
 
-| Mod | What it shows |
+| 模组 | 显示什么 |
 | --- | --- |
-| [Turn Usage](https://github.com/gmorubio/claude-mods/tree/HEAD/turn-usage) | A plan-% change under each reply, in whole points |
-| [ccOverhead](https://github.com/shengyy/ccoverhead) | The last turn's cost and a "rewrote N tokens" cache state |
-| [Token Weather Usage](https://github.com/augiefra/claude-mods/tree/HEAD/plugins/token-weather-usage) | The last prompt's cost and the cache time left |
-| [Usage Bars](https://github.com/pepperonas/usage-bars) | A per-answer plan-% change |
+| [Turn Usage](https://github.com/gmorubio/claude-mods/tree/HEAD/turn-usage) | 每条回复下方的套餐百分比变化，以整点计 |
+| [ccOverhead](https://github.com/shengyy/ccoverhead) | 上一轮的费用和"重写了 N token"的缓存状态 |
+| [Token Weather Usage](https://github.com/augiefra/claude-mods/tree/HEAD/plugins/token-weather-usage) | 上一次提示的费用和缓存剩余时间 |
+| [Usage Bars](https://github.com/pepperonas/usage-bars) | 每条回答的套餐百分比变化 |
 
-**Outside the app:** [ccusage](https://github.com/ryoppippi/ccusage) (daily and session reports), [claude-code-log](https://github.com/daaain/claude-code-log) (per-message tokens in a browser page), and [cc-probeline](https://pkg.go.dev/github.com/labzink/cc-probeline) (a per-turn priced status line in the terminal).
+**应用之外：** [ccusage](https://github.com/ryoppippi/ccusage)（每日和会话报告）、[claude-code-log](https://github.com/daaain/claude-code-log)（浏览器页面里的按消息 token）、以及 [cc-probeline](https://pkg.go.dev/github.com/labzink/cc-probeline)（终端里按轮计价的状态行）。
 
-**What none of them does:** a per-message ledger in the desktop app that splits your message from Claude's reply, puts each message's dollars and weekly-limit share on the same row with the tokens behind them, and pins the idle penalty to the message that paid it.
+**它们都没做的：** 桌面应用里按消息的账本，把你的消息与 Claude 的回复拆开，把每条消息的美元数和每周限额占比放在同一行、并附背后的 token，还把空闲惩罚钉在为此付钱的消息上。
 
-## 8. Habits that save usage (from the docs above)
+## 8. 省用量的习惯（来自上文文档）
 
-- **Before you step away from a long conversation, run `/compact`**, or let idle compaction do it if the conversation is over 200K tokens. A summary made while the cache is warm is cheap.
-- **Start a new conversation (`/clear`, which costs nothing) for a new topic**, instead of dragging a long one along.
-- **Answer pending questions and permission prompts within the hour**, or expect the next request to re-cache.
-- **Don't switch model or fast mode mid-conversation** unless you mean to: the next request re-reads uncached whatever the new model or speed hasn't cached (all of it after a model switch, or the first time fast mode goes on). Changing effort does the same on other models and setups, but with an API key or a subscription, Fable 5.1 and later, Opus 5.5 (the default), Sonnet 5.5 and Haiku 5.5 keep the cache.
-- **Agents and workflows are powerful but costly.** Each agent re-sends its own context on every step, and their cache lasts only 5 minutes.
+- **离开长对话之前运行 `/compact`**，或让空闲压缩来做（如果对话超过 200K token）。缓存热时写的摘要很便宜。
+- **新话题开新对话（`/clear`，不花钱）**，不要把长对话拖着走。
+- **在一小时内回答挂着的问题和权限提示**，否则下一个请求就会重新缓存。
+- **不要在对话中途切换模型或快速模式**，除非你有意：下一个请求会未缓存地重读新模型或速度没有缓存的部分（模型切换后是全部，或第一次打开快速模式时）。在其他模型和设置上，调整力度也一样，但用 API key 或订阅时，Fable 5.1 及以后、Opus 5.5（默认）、Sonnet 5.5 和 Haiku 5.5 保留缓存。
+- **代理和工作流强大但昂贵。** 每个代理每一步都重发自己的上下文，而且它们的缓存只有 5 分钟。

@@ -178,6 +178,12 @@ export type LiveReq = {
   write: number
   kind: 'main' | 'agent' | 'compact'
   agentId?: string
+  /** Fast mode. */
+  fast?: boolean
+  /** usage.inference_geo, when not the default. */
+  geo?: string
+  /** Web searches the request ran (billed per search). */
+  webSearches?: number
 }
 
 export type LiveExchange = {

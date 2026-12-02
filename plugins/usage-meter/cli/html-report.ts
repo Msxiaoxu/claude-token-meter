@@ -38,22 +38,27 @@ function cacheLabel(r: ExchangeReport): { icon: string; text: string; cls: strin
   const c = r.cache
   switch (c.state) {
     case 'warm':
-      return { icon: '●', text: 'warm', cls: 'good' }
+      return { icon: '●', text: '热', cls: 'good' }
     case 'cold':
       return {
         icon: '▲',
-        text: c.reason === 'idle' ? 'cold · idle' : c.reason === 'model-switch' ? 'cold · model switch' : 'cold · invalidated',
+        text: c.reason === 'idle' ? '冷 · 超时' : c.reason === 'model-switch' ? '冷 · 换模型' : '冷 · 失效',
         cls: 'warn',
       }
     case 'partial':
-      return { icon: '△', text: 'partial', cls: 'warn' }
+      return { icon: '△', text: '部分', cls: 'warn' }
     case 'reset':
-      return { icon: '↺', text: c.reason === 'compaction' ? 'rebuilt (compaction)' : 'shorter context', cls: 'muted' }
+      return { icon: '↺', text: c.reason === 'compaction' ? '重建（压缩）' : '更短的上下文', cls: 'muted' }
     case 'first':
-      return { icon: '○', text: 'first message', cls: 'muted' }
+      return { icon: '○', text: '首条消息', cls: 'muted' }
     default:
       return { icon: '·', text: '-', cls: 'muted' }
   }
+}
+
+/** The cache lifetime in words. */
+function ttlWords(ttl: string): string {
+  return ttl === '1h' ? '1 小时' : '5 分钟'
 }
 
 /** Rounded-top bar segment path (data end rounded, baseline end square). */
@@ -64,7 +69,7 @@ function topRounded(x: number, y: number, w: number, h: number, r: number): stri
 
 function chart(reports: readonly ExchangeReport[]): string {
   const n = reports.length
-  if (n === 0) return '<p class="muted">No messages yet.</p>'
+  if (n === 0) return '<p class="muted">还没有消息。</p>'
   const W = 1000
   const plotTop = 18
   const plotH = 250
@@ -108,12 +113,12 @@ function chart(reports: readonly ExchangeReport[]): string {
       parts.push(`<text class="tick" x="${cx.toFixed(1)}" y="${plotTop + plotH + 18}" text-anchor="middle">${r.ex.n}</text>`)
     }
     parts.push(
-      `<rect class="hit" data-i="${i}" tabindex="0" role="img" aria-label="Message ${r.ex.n}: you ${esc(fmtUsd(r.you.usd))}, Claude ${esc(fmtUsd(r.claude.usd))}" x="${(left + band * i).toFixed(2)}" y="${plotTop}" width="${band.toFixed(2)}" height="${plotH}"/>`,
+      `<rect class="hit" data-i="${i}" tabindex="0" role="img" aria-label="消息 ${r.ex.n}：你 ${esc(fmtUsd(r.you.usd))}，Claude ${esc(fmtUsd(r.claude.usd))}" x="${(left + band * i).toFixed(2)}" y="${plotTop}" width="${band.toFixed(2)}" height="${plotH}"/>`,
     )
   })
   parts.push(`<line class="axis" x1="${left}" x2="${W - right}" y1="${plotTop + plotH}" y2="${plotTop + plotH}"/>`)
-  parts.push(`<text class="tick" x="${left + plotW / 2}" y="${plotTop + plotH + axisH - 2}" text-anchor="middle">message #</text>`)
-  return `<svg class="chart" viewBox="0 0 ${W} ${plotTop + plotH + axisH}" role="group" aria-label="Cost per message, stacked: your message and Claude's reply">${parts.join('')}</svg>`
+  parts.push(`<text class="tick" x="${left + plotW / 2}" y="${plotTop + plotH + axisH - 2}" text-anchor="middle">消息 #</text>`)
+  return `<svg class="chart" viewBox="0 0 ${W} ${plotTop + plotH + axisH}" role="group" aria-label="每条消息的费用，堆叠：你的消息与 Claude 的回复">${parts.join('')}</svg>`
 }
 
 /** How many requests found a cache lapsed, in words. */
@@ -122,11 +127,11 @@ function coldNote(s: SessionReport): string {
   const firstLapsed = s.reports.filter(r => (r.cache.state === 'cold' || r.cache.state === 'partial') && r.cache.penaltyUsd > 0)
   const yours = firstLapsed.filter(r => byPerson(r.ex.origin)).length
   const others = firstLapsed.length - yours
-  if (yours) parts.push(`${yours} of your messages`)
-  if (others) parts.push(`${others} turn${others === 1 ? '' : 's'} you didn't start`)
-  if (s.midTurnColdCount) parts.push(`${s.midTurnColdCount} mid-turn`)
-  if (s.agentColdCount) parts.push(`${s.agentColdCount} in agents`)
-  return parts.length ? `cold starts: ${parts.join(', ')}` : 'no cold starts'
+  if (yours) parts.push(`${yours} 条你的消息`)
+  if (others) parts.push(`${others} 轮非你发起`)
+  if (s.midTurnColdCount) parts.push(`${s.midTurnColdCount} 次轮内`)
+  if (s.agentColdCount) parts.push(`${s.agentColdCount} 次在代理内`)
+  return parts.length ? `冷启动：${parts.join('，')}` : '没有冷启动'
 }
 
 /** Whether a row was started by the person (typed, from a phone, queued) rather than a notification or another session. */
@@ -134,9 +139,9 @@ function byPerson(origin: string): boolean {
   return ['human', 'composer', 'bridge', 'sdk', 'queued'].includes(origin)
 }
 
-/** Your message, or a later request on the main thread, found the conversation's cache lapsed. */
+/** Your message, or a later request on the main thread, found the conversation's cache lapsed (cold or partial). */
 function isColdExchange(r: ExchangeReport): boolean {
-  return r.cache.state === 'cold' || r.coldLater.some(c => c.thread === 'main' && c.state === 'cold')
+  return r.cache.state === 'cold' || r.cache.state === 'partial' || r.coldLater.some(c => c.thread === 'main' && (c.state === 'cold' || c.state === 'partial'))
 }
 
 function tile(label: string, value: string, note?: string, cls = ''): string {
@@ -146,10 +151,10 @@ function tile(label: string, value: string, note?: string, cls = ''): string {
 export function htmlReport(input: HtmlInput): string {
   const { file, parsed, report, ttl } = input
   const reps = report.reports
-  const title = parsed.title ?? reps[0]?.ex.prompt ?? 'Untitled session'
+  const title = parsed.title ?? reps[0]?.ex.prompt ?? '未命名会话'
   const first = reps[0]?.ex.at
   const last = parsed.lastAt
-  const when = first ? `${new Date(first).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}${last ? ` – ${new Date(last).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : ''
+  const when = first ? `${new Date(first).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}${last ? ` – ${new Date(last).toLocaleString('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}` : ''
   const maxTotal = Math.max(...reps.map(r => r.total.usd), 0.0001)
   const mainTtl = report.mainTtl ?? ttl
   const next = estimateNext(report.lastMain, input.generatedAt, mainTtl, priceFor, parsed.compactedAt)
@@ -162,7 +167,7 @@ export function htmlReport(input: HtmlInput): string {
     const agentPenalty = r.coldLater.filter(c => c.thread === 'agent').reduce((s, c) => s + c.penaltyUsd, 0)
     return {
       n: r.ex.n,
-      at: new Date(r.ex.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      at: new Date(r.ex.at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }),
       prompt: r.ex.prompt.slice(0, 160),
       you: fmtUsd(r.you.usd),
       claude: (r.estimatedRequests ? '≈' : '') + fmtUsd(r.claude.usd),
@@ -188,27 +193,27 @@ export function htmlReport(input: HtmlInput): string {
       const wTotal = (r.total.usd / maxTotal) * 100
       const wYou = r.total.usd > 0 ? (r.you.usd / r.total.usd) * wTotal : 0
       const extra: string[] = []
-      if (r.claude.agentRequests) extra.push(`${r.claude.agentRequests} in ${r.claude.agents || 1} agent${r.claude.agents === 1 ? '' : 's'}`)
-      if (r.claude.advisorRequests) extra.push(`${r.claude.advisorRequests} advisor`)
+      if (r.claude.agentRequests) extra.push(`${r.claude.agentRequests} 于 ${r.claude.agents || 1} 代理`)
+      if (r.claude.advisorRequests) extra.push(`${r.claude.advisorRequests} 顾问`)
       const notes: string[] = []
       if (r.cache.state === 'cold' && r.cache.rewritten) {
         notes.push(
-          `<div class="why warn">▲ ${byPerson(r.ex.origin) ? 'Your message' : 'This turn'} re-wrote ${esc(fmtTokens(r.cache.rewritten))} tokens of conversation${r.cache.reason === 'idle' ? (byPerson(r.ex.origin) ? ` after ${esc(fmtDuration(r.cache.idleMs ?? 0))} away` : `, ${esc(fmtDuration(r.cache.idleMs ?? 0))} after Claude's last request`) : r.cache.reason === 'model-switch' ? ' (model changed)' : ' (cache invalidated)'}: +${esc(fmtUsd(r.cache.penaltyUsd))} over a warm cache</div>`,
+          `<div class="why warn">▲ ${byPerson(r.ex.origin) ? '你的消息' : '本轮'}重写了 ${esc(fmtTokens(r.cache.rewritten))} 个 token 的对话${r.cache.reason === 'idle' ? (byPerson(r.ex.origin) ? `（离开 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）` : `（在 Claude 上次请求 ${esc(fmtDuration(r.cache.idleMs ?? 0))} 后）`) : r.cache.reason === 'model-switch' ? '（模型切换）' : '（缓存失效）'}：+${esc(fmtUsd(r.cache.penaltyUsd))}（比热缓存多）</div>`,
         )
       }
       for (const m of r.coldLater.filter(x => x.thread === 'main')) {
         notes.push(
-          `<div class="why warn">▲ Mid-turn: re-wrote ${esc(fmtTokens(m.rewritten))} tokens${m.reason === 'idle' ? ` after waiting ${esc(fmtDuration(m.idleMs ?? 0))} (a question or permission prompt pending, or a long tool)` : m.reason === 'model-switch' ? ' (the model changed)' : ` (the cache missed ${esc(fmtDuration(m.idleMs ?? 0))} after the previous request)`}: +${esc(fmtUsd(m.penaltyUsd))}</div>`,
+          `<div class="why warn">▲ 轮内重写了 ${esc(fmtTokens(m.rewritten))} 个 token${m.reason === 'idle' ? `（等待了 ${esc(fmtDuration(m.idleMs ?? 0))}：一个问题或权限提示在等待，或工具运行很久）` : m.reason === 'model-switch' ? '（模型切换）' : `（缓存在上次请求 ${esc(fmtDuration(m.idleMs ?? 0))} 后未命中）`}：+${esc(fmtUsd(m.penaltyUsd))}</div>`,
         )
       }
       const agentCold = r.coldLater.filter(x => x.thread === 'agent')
       if (agentCold.length) {
-        notes.push(`<div class="why muted">△ ${agentCold.length} agent request${agentCold.length === 1 ? '' : 's'} found the agent's cache lapsed: +${esc(fmtUsd(agentCold.reduce((s, x) => s + x.penaltyUsd, 0)))}</div>`)
+        notes.push(`<div class="why muted">△ ${agentCold.length} 次代理请求遇到代理的缓存过期：+${esc(fmtUsd(agentCold.reduce((s, x) => s + x.penaltyUsd, 0)))}</div>`)
       }
       const note = notes.join('')
       return `<tr>
   <td class="num">${r.ex.n}</td>
-  <td class="nowrap">${esc(new Date(r.ex.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
+  <td class="nowrap">${esc(new Date(r.ex.at).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))}</td>
   <td class="num">${r.cache.idleMs !== undefined ? esc(fmtDuration(r.cache.idleMs)) : '–'}</td>
   <td class="nowrap ${c.cls}">${c.icon} ${esc(c.text)}</td>
   <td class="num">${esc(fmtUsd(r.you.usd))}</td>
@@ -223,11 +228,11 @@ export function htmlReport(input: HtmlInput): string {
 
   const sumTokens = promptTokens(report.total.tokens) + report.total.tokens.output
   return `<!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Usage report</title>
+<title>用量报告</title>
 <style>
 :root {
   color-scheme: light;
@@ -306,41 +311,42 @@ code { font-size: 12px; }
 <body>
 <main>
   <h1>${esc(title)}</h1>
-  <div class="sub">${esc(projectName(file.project))} · session ${esc(file.id)} · ${esc(when)} · ${esc(parsed.models.map(modelLabel).join(', ') || 'no model calls')} · ${esc(ttl)} cache</div>
+  <div class="sub">${esc(projectName(file.project))} · 会话 ${esc(file.id)} · ${esc(when)} · ${esc(parsed.models.map(modelLabel).join(', ') || '没有模型调用')} · ${esc(ttlWords(mainTtl))}缓存</div>
+  ${parsed.preamble.length ? `<div class="sub">包含首条消息前的 ${parsed.preamble.length} 次请求，已计入会话合计。</div>` : ''}
 
   <div class="tiles">
-    ${tile('Session, API-equivalent', (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.total.usd), `${fmtTokens(sumTokens)} tokens in ${report.total.requests} requests`, 'card hero')}
-    ${tile('Your messages', fmtUsd(report.you.usd), 'reading the conversation + your text', 'card')}
-    ${tile("Claude's replies", (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.claude.usd), 'output, tools, agents, advisor', 'card')}
-    ${tile('Lost to cold caches', fmtUsd(report.penaltyUsd), coldNote(report), `card${report.penaltyUsd > 0 ? ' warn' : ''}`)}
-    ${next.state === 'compacted' ? tile('Next message, input side', 'rebuilds', 'compacted after the last request: the cache is rebuilt from the summary', 'card') : next.state !== 'none' ? tile('Next message, input side', fmtUsd(next.usd), next.state === 'warm' ? `cache warm for ${fmtDuration(next.msLeft)}` : `cache expired: re-writes ${fmtTokens(next.contextTokens)} tokens`, `card${next.state === 'cold' ? ' warn' : ''}`) : ''}
+    ${tile('会话，API 等价费用', (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.total.usd), `${fmtTokens(sumTokens)} tokens，共 ${report.total.requests} 次请求`, 'card hero')}
+    ${tile('你的消息', fmtUsd(report.you.usd), '读取对话 + 你的文本', 'card')}
+    ${tile('Claude 的回复', (parsed.estimatedOutputs ? '≈' : '') + fmtUsd(report.claude.usd), '输出、工具、代理、顾问', 'card')}
+    ${tile('冷缓存损失', fmtUsd(report.penaltyUsd), coldNote(report), `card${report.penaltyUsd > 0 ? ' warn' : ''}`)}
+    ${next.state === 'compacted' ? tile('下一条消息，输入部分', '重建', '上次请求后已压缩：缓存将根据摘要重建', 'card') : next.state !== 'none' ? tile('下一条消息，输入部分', fmtUsd(next.usd), next.state === 'warm' ? `缓存还可保持 ${fmtDuration(next.msLeft)}` : `缓存过期：将重写 ${fmtTokens(next.contextTokens)} 个 token`, `card${next.state === 'cold' ? ' warn' : ''}`) : ''}
   </div>
 
-  <h2>Cost per message</h2>
+  <h2>每条消息的费用</h2>
   <div class="card">
-    <div class="legend"><span><i class="k1"></i>Your message</span><span><i class="k2"></i>Claude's reply</span><span><em class="kw">▲</em>cache had lapsed (cold start)</span></div>
+    <div class="legend"><span><i class="k1"></i>你的消息</span><span><i class="k2"></i>Claude 的回复</span><span><em class="kw">▲</em>缓存已过期（冷启动）</span></div>
     <div class="chartwrap">${chart(reps)}<div class="tip" id="tip" role="status"></div></div>
   </div>
 
-  <h2>Every message</h2>
+  <h2>每条消息</h2>
   <div class="card tablewrap">
     <table>
-      <thead><tr><th class="num">#</th><th>Time</th><th class="num">Gap</th><th>Cache</th><th class="num">You</th><th class="num">Claude</th><th class="num">Total</th><th>Split</th><th>Requests</th><th>Message</th></tr></thead>
+      <thead><tr><th class="num">#</th><th>时间</th><th class="num">间隔</th><th>缓存</th><th class="num">你</th><th class="num">Claude</th><th class="num">合计</th><th>拆分</th><th>请求</th><th>消息</th></tr></thead>
       <tbody>
 ${rows}
       </tbody>
     </table>
   </div>
 
-  <h2>How to read this</h2>
+  <h2>如何解读</h2>
   <div class="card explain">
-    <p><b>You</b> is what your message cost before Claude did anything: the first request after it re-sends the whole conversation plus your new text. With a warm cache most of that is read from the cache, which is cheap.</p>
-    <p><b>Claude</b> is everything Claude did to answer: thinking and writing, each tool round trip (every one re-sends the conversation), subagents and workflow agents, the advisor.</p>
-    <p><b>Cold start (▲)</b>: the prompt cache keeps the conversation for a while after each request (${esc(ttl)} here). Come back later than that, or change something early in the conversation, and the next request writes the whole conversation into the cache again, at the cache-write rate instead of the much lower cache-read rate.</p>
-    ${parsed.estimatedOutputs ? `<p><b>≈</b> marks figures that include estimated output: ${parsed.estimatedOutputs} request${parsed.estimatedOutputs === 1 ? '' : 's'} had only part of their output count in the transcript (mostly agents under Claude Code 2.1.219 to 2.1.293). The estimate comes from the text they wrote and is likely low, since thinking isn't in the file.</p>` : ''}
-    <p><b>Dollars</b> are Anthropic API list prices (${esc(PRICES_AS_OF)}) applied to the token counts in the transcript. A subscription does not charge them; they are a common scale for comparing messages. Plan-limit percentages are not computed here: Anthropic does not publish how tokens map to them.</p>
+    <p><b>你</b>是 Claude 行动之前你的消息的费用：它之后的第一次请求会重发整个对话加上你的新文本。缓存热时大部分从缓存读取，很便宜。</p>
+    <p><b>Claude</b> 是 Claude 为回答所做的一切：思考与写作、每一次工具往返（每次都重发对话）、子代理和工作流代理、顾问。</p>
+    <p><b>冷启动（▲）</b>：提示缓存在每次请求后会把对话保留一段时间（这里是 ${esc(ttlWords(mainTtl))}）。超过这段时间才回来，或改动了对话前部，下一次请求就会把整个对话按缓存写入价重新写入，而不是低得多的缓存读取价。</p>
+    ${parsed.estimatedOutputs ? `<p><b>≈</b> 标记包含估算输出的数字：${parsed.estimatedOutputs} 次请求在转录中只有部分输出计数（多为 Claude Code 2.1.219 至 2.1.293 下的代理）。估算来自它们写出的文本，可能偏低，因为思考内容不在文件里。</p>` : ''}
+    <p><b>美元</b>是按 Anthropic API 标价（${esc(PRICES_AS_OF)}）应用于转录中的 token 数。订阅不会实际收取；这是比较消息的共同尺度。套餐限额百分比不在此计算：Anthropic 未公布 token 如何映射到限额。</p>
   </div>
-  <p class="muted">Generated ${esc(new Date(input.generatedAt).toLocaleString('en-US'))} by usage-meter from ${esc(file.path)}.</p>
+  <p class="muted">由 usage-meter 生成于 ${esc(new Date(input.generatedAt).toLocaleString('zh-CN'))}，来源 ${esc(file.path)}。</p>
 </main>
 <script type="application/json" id="data">${json}</script>
 <script>
@@ -357,14 +363,14 @@ ${rows}
     const d = data[Number(target.getAttribute('data-i'))];
     if (!d) return;
     tip.replaceChildren(
-      el('div', 'head', '#' + d.n + ' · ' + d.at + (d.idle ? ' · after ' + d.idle : '')),
-      row('var(--s1)', d.you, 'your message'),
-      row('var(--s2)', d.claude, "Claude's reply"),
-      row('transparent', d.total, 'total'),
+      el('div', 'head', '#' + d.n + ' · ' + d.at + (d.idle ? ' · 距上次 ' + d.idle : '')),
+      row('var(--s1)', d.you, '你的消息'),
+      row('var(--s2)', d.claude, 'Claude 的回复'),
+      row('transparent', d.total, '合计'),
     );
-    if (d.cold && d.penalty) tip.append(el('div', 'w', '▲ cache lapsed: re-wrote ' + d.rewritten + ' tokens (+' + d.penalty + ')'));
-    if (d.agentPenalty) tip.append(el('div', '', '△ agent caches lapsed: +' + d.agentPenalty));
-    else tip.append(el('div', 'p', 'cache: ' + d.cache));
+    if (d.cold && d.penalty) tip.append(el('div', 'w', '▲ 缓存已过期：重写了 ' + d.rewritten + ' 个 token（+' + d.penalty + '）'));
+    if (d.agentPenalty) tip.append(el('div', '', '△ 代理缓存过期：+' + d.agentPenalty));
+    else tip.append(el('div', 'p', '缓存：' + d.cache));
     if (d.prompt) tip.append(el('div', 'p', d.prompt));
     tip.style.display = 'block';
     const b = target.getBoundingClientRect(), w = wrap.getBoundingClientRect();

@@ -410,8 +410,12 @@ export function calibrate(chats: readonly ChatLedger[], now: number): Calibratio
   let from: number | undefined
   let to: number | undefined
   const used = new Set<string>()
+  /** The runs left after stale readings are set aside, per window: the newest of these is the reading to trust. */
+  const kept = new Set<SeenRun>()
   for (const window of byWindow(runs)) {
-    for (const spell of spells(withoutStale(window))) {
+    const clean = withoutStale(window)
+    for (const r of clean) kept.add(r)
+    for (const spell of spells(clean)) {
       const anchors = anchorsOf(spell, now)
       const a = anchors[0]
       const b = anchors[anchors.length - 1]
@@ -438,6 +442,8 @@ export function calibrate(chats: readonly ChatLedger[], now: number): Calibratio
   points = Math.round(points * 10) / 10
   let latest: LatestReading | undefined
   for (const r of runs) {
+    // A stale reading left over from before a reset says nothing about the newest state.
+    if (!kept.has(r)) continue
     const at = Math.max(r.first, r.last)
     if (!latest || at > latest.at) latest = { pct: r.pct, resets: r.resets, at }
   }

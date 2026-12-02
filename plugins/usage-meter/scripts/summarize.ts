@@ -14,7 +14,7 @@ const ttlArg = args[args.indexOf('--ttl') + 1]
 const ttl = ttlArg === '5m' ? '5m' : '1h'
 
 if (!path) {
-  process.stderr.write('usage: node summarize.ts <session.jsonl> [--ttl 1h|5m]\n')
+  process.stderr.write('用法：node summarize.ts <session.jsonl> [--ttl 1h|5m]\n')
   process.exit(2)
 }
 
@@ -23,6 +23,6 @@ try {
   // The file's own session id: a fork's copied history stays out of its spend.
   process.stdout.write(JSON.stringify(buildTranscriptView(parsed, ttl, Date.now(), file.id)))
 } catch (err) {
-  process.stderr.write(`summarize: ${(err as Error).message}\n`)
+  process.stderr.write(`读取失败：${(err as Error).message}\n`)
   process.exit(1)
 }

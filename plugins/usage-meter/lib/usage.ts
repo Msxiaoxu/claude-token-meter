@@ -314,6 +314,12 @@ export type AnalyzeOptions = {
    * the mod passes the session's lifetime for live data.
    */
   unknownWrites?: Ttl
+  /**
+   * Whether requests made before the first message count in the totals (default
+   * true). The mod's live pass seeds the transcript's last request as a
+   * "preamble" to judge against, and that one must not be counted again.
+   */
+  countPreamble?: boolean
 }
 
 function emptyPart(): Part {
@@ -348,9 +354,9 @@ function writeRateOf(t: Tokens, rates: Rates, ttl: Ttl): number {
 /** Below this many prompt tokens a cache miss is not worth calling out. */
 const MIN_JUDGED = 4_096
 
-/** The cache lifetime a request's writes were made with, if it wrote any. */
+/** The cache lifetime a request's writes were made with, if it wrote any: the longest one, since that entry outlives the others. */
 export function ttlOfWrites(t: Tokens): Ttl | undefined {
-  if (t.cacheWrite1h > 0 && t.cacheWrite1h >= t.cacheWrite5m) return '1h'
+  if (t.cacheWrite1h > 0) return '1h'
   if (t.cacheWrite5m > 0) return '5m'
   return undefined
 }
@@ -390,14 +396,23 @@ export function judgeRequest(r: Req | undefined, prev: Req | undefined, compacte
   const ratio = read / expected
   const state: CacheState = ratio >= 0.7 ? 'warm' : ratio <= 0.3 ? 'cold' : 'partial'
   if (state === 'warm') return { state, idleMs, expected, read, rewritten: 0, penaltyUsd: 0 }
-  const rewritten = Math.max(0, Math.min(cacheWrites(cur) + cur.input, expected - read))
+  const writes = cacheWrites(cur)
+  const rewritten = Math.max(0, Math.min(writes + cur.input, expected - read))
   const rates = price(r.model, queryOf(r))
-  const penaltyUsd = (rewritten * Math.max(0, writeRateOf(cur, rates, ttl) - rates.cacheRead)) / 1_000_000
+  const writeRate = writeRateOf(cur, rates, ttl)
+  // The re-written tokens the API reported as cache writes go at the write rate;
+  // any reported as uncached input would have been read at the read rate when
+  // warm, and cost the input rate now (not the cache-write rate).
+  const asWrites = Math.min(rewritten, writes)
+  const asInput = rewritten - asWrites
+  const penaltyUsd = (asWrites * Math.max(0, writeRate - rates.cacheRead) + asInput * Math.max(0, rates.input - rates.cacheRead)) / 1_000_000
   // The lifetime runs from the start of the previous request, and a request's
   // time is recorded when its response has begun arriving: a long response
   // (tens of thousands of tokens of thinking) eats the lifetime too.
   // ~100 tokens a second is a deliberately quick guess at the generation speed.
-  const sincePrevStart = idleMs + (before.output / 100) * 1000
+  // With a recorded send time on both requests the gap already covers it all.
+  const generationMs = r.sentAt !== undefined && prev.sentAt !== undefined ? 0 : (before.output / 100) * 1000
+  const sincePrevStart = idleMs + generationMs
   const reason: CacheReason =
     prev.model !== r.model ? 'model-switch' : sincePrevStart >= ttlMs(ttl) - 30_000 ? 'idle' : 'invalidated'
   return { state, reason, idleMs, expected, read, rewritten, penaltyUsd }
@@ -490,7 +505,7 @@ export function analyzeExchange(ex: Exchange, threads: ThreadState, opts: Analyz
       else if ((verdict.state === 'cold' || verdict.state === 'partial') && verdict.penaltyUsd > 0) {
         coldLater.push({ ...verdict, key: r.key, at: r.at, thread: r.kind === 'main' ? 'main' : 'agent', agentId: r.agentId })
       }
-      threads.set(key, { last: r, ttl: ttlOfWrites(r.lastPass ?? r.tokens) ?? was?.ttl })
+      threads.set(key, { last: r, ttl: ttlOfWrites(r.tokens) ?? was?.ttl })
     }
 
     if (r === step0) {
@@ -523,7 +538,7 @@ export type SessionReport = {
   claude: Part
   /** Dollars lost to lapsed caches over the session, everywhere. */
   penaltyUsd: number
-  /** Messages of yours that found the conversation's cache lapsed. */
+  /** Messages of yours that found the conversation's cache lapsed (cold or partial). */
   coldCount: number
   /** Later main-thread requests that found it lapsed (after a wait inside a turn). */
   midTurnColdCount: number
@@ -532,6 +547,8 @@ export type SessionReport = {
   lastMain?: Req
   /** The lifetime the conversation's cache was last written with, if the requests say. */
   mainTtl?: Ttl
+  /** Requests whose output was estimated (preamble included). */
+  estimatedRequests: number
 }
 
 /** Runs analyzeExchange over a session's exchanges in order, carrying each thread's last request along. */
@@ -539,7 +556,7 @@ export function analyzeSession(exchanges: readonly Exchange[], opts: AnalyzeOpti
   const threads: ThreadState = new Map()
   for (const r of [...preamble].sort((a, b) => a.at - b.at)) {
     const key = threadKey(r)
-    if (key) threads.set(key, { last: r, ttl: ttlOfWrites(r.lastPass ?? r.tokens) ?? threads.get(key)?.ttl })
+    if (key) threads.set(key, { last: r, ttl: ttlOfWrites(r.tokens) ?? threads.get(key)?.ttl })
   }
   const reports: ExchangeReport[] = []
   const total = emptyPart()
@@ -549,6 +566,19 @@ export function analyzeSession(exchanges: readonly Exchange[], opts: AnalyzeOpti
   let coldCount = 0
   let midTurnColdCount = 0
   let agentColdCount = 0
+  let estimatedRequests = 0
+  // Requests made before the first message (session-start work, agents that
+  // found no home): they count in the session's totals, on Claude's side, but
+  // have no row of their own.
+  if (opts.countPreamble !== false) {
+    for (const r of [...preamble].sort((a, b) => a.at - b.at)) {
+      const rates = opts.price(r.model, queryOf(r))
+      const all = costOf(r.tokens, rates, opts.unknownWrites ?? '5m') + (r.webSearches ?? 0) * WEB_SEARCH_USD_EACH
+      addTo(total, r.tokens, all, true)
+      addTo(claude, r.tokens, all, true)
+      if (r.estimated) estimatedRequests += 1
+    }
+  }
   for (const ex of exchanges) {
     const rep = analyzeExchange(ex, threads, opts)
     reports.push(rep)
@@ -559,14 +589,15 @@ export function analyzeSession(exchanges: readonly Exchange[], opts: AnalyzeOpti
     addTo(claude, rep.claude.tokens, rep.claude.usd, false)
     claude.requests += rep.claude.requests
     penaltyUsd += rep.penaltyUsd
-    if (rep.cache.state === 'cold') coldCount += 1
+    estimatedRequests += rep.estimatedRequests
+    if (rep.cache.state === 'cold' || rep.cache.state === 'partial') coldCount += 1
     for (const c of rep.coldLater) {
       if (c.thread === 'main') midTurnColdCount += 1
       else agentColdCount += 1
     }
   }
   const main = threads.get('main')
-  return { reports, total, you, claude, penaltyUsd, coldCount, midTurnColdCount, agentColdCount, lastMain: main?.last, mainTtl: main?.ttl }
+  return { reports, total, you, claude, penaltyUsd, coldCount, midTurnColdCount, agentColdCount, lastMain: main?.last, mainTtl: main?.ttl, estimatedRequests }
 }
 
 export function lastMainOf(reqs: readonly Req[]): Req | undefined {
@@ -581,7 +612,7 @@ export function lastWriteTtl(reqs: readonly Req[]): Ttl | undefined {
   let found: Ttl | undefined
   for (const r of reqs) {
     if (r.kind !== 'main') continue
-    const t = ttlOfWrites(r.lastPass ?? r.tokens)
+    const t = ttlOfWrites(r.tokens)
     if (t && (!best || r.at >= best.at)) {
       best = r
       found = t
@@ -660,20 +691,20 @@ export type LimitDelta = {
 }
 
 const LIMIT_LABELS: Record<string, string> = {
-  five_hour: '5-hour',
-  seven_day: 'Weekly',
-  seven_day_opus: 'Weekly Opus',
-  seven_day_sonnet: 'Weekly Sonnet',
-  seven_day_fable: 'Weekly Fable',
-  spend_limit: 'Spend limit',
+  five_hour: '5 小时',
+  seven_day: '每周',
+  seven_day_opus: '每周 Opus',
+  seven_day_sonnet: '每周 Sonnet',
+  seven_day_fable: '每周 Fable',
+  spend_limit: '消费限额',
 }
 
 export function limitLabel(kind: string): string {
   const known = LIMIT_LABELS[kind]
   if (known) return known
   const m = /^seven_day_(.+)$/.exec(kind)
-  if (m && m[1]) return `Weekly ${m[1].charAt(0).toUpperCase()}${m[1].slice(1).replace(/_/g, ' ')}`
-  return kind.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
+  if (m && m[1]) return `每周 ${m[1].charAt(0).toUpperCase()}${m[1].slice(1).replace(/_/g, ' ')}`
+  return kind.replace(/_/g, ' ')
 }
 
 /**
@@ -691,6 +722,9 @@ export function limitDeltas(before: readonly LimitReading[], after: readonly Lim
     if (!b) continue
     const bReset = b.resetsAt ? Date.parse(b.resetsAt) : NaN
     const aReset = a.resetsAt ? Date.parse(a.resetsAt) : NaN
+    // An "after" reading from an older window than the "before" one is stale
+    // (a delayed response): it says nothing about this window's change.
+    if (Number.isFinite(aReset) && Number.isFinite(bReset) && aReset < bReset - 60_000) continue
     // A new window, or within the same one a reading that dropped (a reset inside the week: the
     // whole limit's, or one model's part of it, as a Fable reset); without reset times, any drop.
     const didReset =
@@ -725,13 +759,13 @@ export function fmtTokens(t: number): string {
 export function fmtDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '?'
   const s = Math.round(ms / 1000)
-  if (s < 60) return `${s}s`
+  if (s < 60) return `${s}秒`
   const m = Math.floor(s / 60)
-  if (m < 60) return `${m}m`
+  if (m < 60) return `${m}分`
   const h = Math.floor(m / 60)
-  if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`
+  if (h < 24) return m % 60 ? `${h}小时${m % 60}分` : `${h}小时`
   const d = Math.floor(h / 24)
-  return h % 24 ? `${d}d ${h % 24}h` : `${d}d`
+  return h % 24 ? `${d}天${h % 24}小时` : `${d}天`
 }
 
 export function fmtPoints(p: number): string {

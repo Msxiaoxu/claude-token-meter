@@ -90,7 +90,7 @@ function promptText(content: unknown): string | undefined {
     const block = asObj(b)
     if (!block) continue
     if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text)
-    else if (block.type === 'image' || block.type === 'document') texts.push(`[${block.type}]`)
+    else if (block.type === 'image' || block.type === 'document') texts.push(block.type === 'image' ? '[图片]' : '[文档]')
     else hasOther = true
   }
   if (texts.length === 0) return hasOther ? undefined : ''
@@ -103,8 +103,8 @@ function promptText(content: unknown): string | undefined {
  * Code's reminders are set aside, and what their row reads.
  */
 const APP_EVENTS: Readonly<Record<string, string>> = {
-  'side-sessions-event': 'Sessions Claude started reported back',
-  'ci-monitor-event': 'Update on a pull request',
+  'side-sessions-event': 'Claude 启动的会话有了回音',
+  'ci-monitor-event': '拉取请求的更新',
 }
 
 /** The app notice a prompt is (its wrapper's name), or undefined for anything else. */
@@ -119,7 +119,9 @@ export function cleanPrompt(text: string): string {
   if (/^\s*<task-notification>/.test(text)) {
     const summary = /<summary>([\s\S]*?)<\/summary>/.exec(text)
     const status = /<status>([\s\S]*?)<\/status>/.exec(text)
-    return summary?.[1]?.trim() || `Background task ${status?.[1]?.trim() ?? 'finished'}`
+    const statusText = status?.[1]?.trim()
+    const done = statusText === 'completed' ? '已完成' : statusText === 'failed' ? '失败' : statusText ? `：${statusText}` : '已结束'
+    return summary?.[1]?.trim() || `后台任务${done}`
   }
   const event = appEventOf(text)
   if (event) return APP_EVENTS[event]!
@@ -409,6 +411,12 @@ export function createTranscriptParser(): TranscriptParser {
   const runHomes = new Map<string, { ex: OpenExchange; from: number }[]>()
   /** Launch results already counted: a transcript can repeat history lines. */
   const seenLaunches = new Set<string>()
+  /**
+   * Every request key the session's own file holds. A forked agent's transcript
+   * starts with a copy of the parent conversation under the parent's message
+   * ids; those responses are already counted here and must not be charged twice.
+   */
+  const mainKeys = new Set<string>()
   const models = new Set<string>()
   let sessionId: string | undefined
   let title: string | undefined
@@ -524,7 +532,8 @@ export function createTranscriptParser(): TranscriptParser {
         // A message typed while Claude was working, delivered into the running turn.
         const a = asObj(o.attachment)
         if (!a || a.type !== 'queued_command' || o.isSidechain === true) return
-        const text = str(a.prompt) ?? ''
+        // The prompt can be plain text, or content blocks (text plus images).
+        const text = promptText(a.prompt) ?? ''
         if (!text.trim()) return
         open(str(o.uuid) ?? `q:${opened.length}`, cleanPrompt(text), str(a.commandMode) === 'task-notification' ? 'task-notification' : 'queued', at, true)
         return
@@ -532,11 +541,13 @@ export function createTranscriptParser(): TranscriptParser {
       case 'assistant': {
         const sidechain = o.isSidechain === true
         const got = requestsOfLine(o, sidechain ? 'agent' : 'main', sidechain ? str(o.agentId) ?? 'sidechain' : undefined)
+        if (!sidechain) for (const r of got.reqs) mainKeys.add(r.key)
         got.reqs.forEach((r, i) => {
           models.add(r.model)
           const complete = i === 0 ? got.complete : true
           const chars = i === 0 ? got.chars : 0
           if (sidechain) {
+            if (mainKeys.has(r.key)) return
             if (mergeInto(agentReqs, r, complete, chars)) mergedLines += 1
             return
           }
@@ -577,6 +588,8 @@ export function createTranscriptParser(): TranscriptParser {
     const id = str(o.agentId) ?? agentId
     const got = requestsOfLine(o, 'agent', id)
     got.reqs.forEach((r, i) => {
+      // A fork's transcript starts with the parent's conversation: already counted.
+      if (mainKeys.has(r.key)) return
       models.add(r.model)
       // The agent's own request joins its cache chain; an advisor run, a declined
       // fallback pass or another side pass inside it stays out.

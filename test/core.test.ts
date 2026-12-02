@@ -14,6 +14,7 @@ import {
   fmtDuration,
   fmtTokens,
   fmtUsd,
+  judgeRequest,
   limitDeltas,
   requestCost,
   tokensFromApiUsage,
@@ -144,6 +145,39 @@ describe('transcript parsing', () => {
     assert.deepEqual(t.exchanges.map(e => [e.origin, e.prompt]), [['task-notification', 'Workflow "Research" completed'], ['queued', 'also do this']])
   })
 
+  test('a queued message sent as content blocks keeps its row, images included', () => {
+    const queued = JSON.stringify({
+      type: 'attachment',
+      uuid: uuid(),
+      timestamp: iso(T0 + 2000),
+      attachment: { type: 'queued_command', prompt: [{ type: 'text', text: 'also this' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'x' } }] },
+    })
+    const t = parseTranscript(lines(
+      prompt(T0, 'first'),
+      reply(T0 + 1000, 'a', { read: 5000 }),
+      queued,
+      reply(T0 + 3000, 'b', { read: 5100 }),
+    ))
+    assert.deepEqual(t.exchanges.map(e => [e.prompt, !!e.inTurn]), [['first', false], ['also this [图片]', true]])
+  })
+
+  test("a forked agent's copy of the parent conversation is not counted again", () => {
+    const main = lines(
+      prompt(T0, 'start a fork'),
+      reply(T0 + 1000, 'shared', { read: 5000 }),
+    )
+    // The fork's transcript starts with the parent's responses under their ids.
+    const agent = lines(
+      reply(T0 + 2000, 'shared', { read: 5000 }, { sidechain: true, agentId: 'ag1' }),
+      reply(T0 + 3000, 'own', { read: 6000 }, { sidechain: true, agentId: 'ag1' }),
+    )
+    const t = parseTranscript(main, [{ path: 'C:/s/subagents/agent-ag1.jsonl', text: agent }])
+    const reqs = t.exchanges[0]!.reqs
+    assert.deepEqual(reqs.map(r => [r.key, r.kind]), [['msg-shared', 'main'], ['msg-own', 'agent']])
+    const s = analyzeSession(t.exchanges, { price: priceFor, ttl: '1h' }, t.preamble)
+    assert.equal(s.reports[0]!.claude.agentRequests, 1)
+  })
+
   test('a reply made in the desktop app shows your own words, not the lines it quotes', () => {
     const t = parseTranscript(lines(
       prompt(T0, '<!-- reply 1 -->\n> Once there is enough data, the slot shows the estimate.\n\nLove this thank you\n\n\nHey, one more thing'),
@@ -173,8 +207,8 @@ describe('transcript parsing', () => {
       reply(T0 + 5000, 'c', { read: 5200 }),
     ))
     assert.deepEqual(t.exchanges.map(e => [e.origin, e.prompt]), [
-      ['app-event', 'Sessions Claude started reported back'],
-      ['app-event', 'Update on a pull request'],
+      ['app-event', 'Claude 启动的会话有了回音'],
+      ['app-event', '拉取请求的更新'],
       ['human', 'a <side-sessions-event> I typed myself'],
     ])
   })
@@ -439,6 +473,41 @@ describe('cache judgement and attribution', () => {
     assert.equal(s.midTurnColdCount, 1)
   })
 
+  test('when both requests have a send time, the gap already covers the previous reply', () => {
+    const prev = req({ at: T0 + 1000, sentAt: T0, tokens: { ...ZERO_TOKENS, input: 2, cacheRead: 200_000, cacheWrite1h: 2_000, output: 10_000 } })
+    // 59 minutes after the previous request was sent: the 1-hour cache has a minute left.
+    const cur = req({ at: T0 + 59 * MIN + 1000, sentAt: T0 + 59 * MIN, tokens: { ...ZERO_TOKENS, input: 2, cacheWrite1h: 212_000 } })
+    const v = judgeRequest(cur, prev, false, priceFor, '1h')
+    assert.equal(v.state, 'cold')
+    assert.equal(v.reason, 'invalidated')
+    // A minute later the lifetime really has run out.
+    const later = judgeRequest({ ...cur, at: T0 + 61 * MIN + 1000, sentAt: T0 + 61 * MIN }, prev, false, priceFor, '1h')
+    assert.equal(later.reason, 'idle')
+  })
+
+  test('tokens the API reported as uncached input are priced at the input rate in a lapsed cache', () => {
+    const prev = req({ at: T0 + 1000, tokens: { ...ZERO_TOKENS, input: 2, cacheRead: 100_000, output: 500 } })
+    const cur = req({ at: T0 + 2 * HOUR, tokens: { ...ZERO_TOKENS, input: 100_002 } })
+    const v = judgeRequest(cur, prev, false, priceFor, '1h')
+    assert.equal(v.state, 'cold')
+    assert.equal(v.rewritten, 100_002)
+    // Opus 5.5: input $4/MTok, cache read $0.20/MTok (not the $8 write rate).
+    assert.ok(Math.abs(v.penaltyUsd - (100_002 * 3.8) / 1e6) < 1e-9)
+  })
+
+  test('a partly served cache counts as a lapsed one', () => {
+    const t = parseTranscript(lines(
+      prompt(T0, 'first'),
+      reply(T0 + 1000, 'a', prev),
+      prompt(T0 + 2 * MIN, 'next'),
+      // 45% of the previous prompt came from the cache: partial.
+      reply(T0 + 2 * MIN + 1000, 'b', { read: 90_000, w1h: 112_000 }),
+    ))
+    const s = analyzeSession(t.exchanges, { price: priceFor, ttl: '1h' }, t.preamble)
+    assert.equal(s.reports[1]!.cache.state, 'partial')
+    assert.equal(s.coldCount, 1)
+  })
+
   test('after an advisor call the next message is judged against the last executor pass', () => {
     const iterations = [
       { type: 'message', input_tokens: 2, output_tokens: 494, cache_read_input_tokens: 236_726, cache_creation_input_tokens: 1_936, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_936 } },
@@ -461,6 +530,10 @@ describe('cache judgement and attribution', () => {
     assert.equal(s.reports[1]!.cache.expected, 240_530)
     const adv = t.exchanges[0]!.reqs.find(r => r.kind === 'main')!
     assert.equal(estimateNext(adv, T0 + 5 * MIN, '1h', priceFor).contextTokens, 241_652)
+    // The first pass wrote the conversation at 1 hour; the last pass's small
+    // 5-minute delta must not shorten the whole thread's lifetime.
+    assert.equal(s.mainTtl, '1h')
+    assert.equal(buildTranscriptView(t, '5m', T0 + 5 * MIN).ttl, '1h')
   })
 
   test('a much shorter conversation is a rebuild on the same model, and a model change on another', () => {
@@ -526,6 +599,12 @@ describe('pricing', () => {
     assert.equal(normalizeModel('claude-sonnet-4-5[1m]').id, 'claude-sonnet-4-5')
     assert.equal(normalizeModel('claude-opus-4-0').id, 'claude-opus-4')
     assert.deepEqual(normalizeModel('claude-opus-5-5-fast'), { id: 'claude-opus-5-5', fast: true })
+    assert.equal(normalizeModel('claude-opus-4-20250514').id, 'claude-opus-4')
+    // API aliases, and a fast tag after the date suffix.
+    assert.equal(normalizeModel('claude-3-5-sonnet-latest').id, 'claude-3-5-sonnet')
+    assert.equal(priceFor('claude-3-opus-latest').input, 15)
+    assert.deepEqual(normalizeModel('claude-opus-5-5-20260101-fast'), { id: 'claude-opus-5-5', fast: true })
+    assert.equal(priceFor('claude-opus-5-5-20260101-fast').output, 40)
     assert.equal(priceFor('claude-opus-4-20250514').input, 15)
     assert.equal(priceFor('claude-opus-4-5-20251101').input, 5)
     assert.equal(priceFor('claude-fable-5').cacheRead, 1)
@@ -599,6 +678,12 @@ describe('the next message and plan limits', () => {
       [{ kind: 'seven_day', percentUsed: 95, resetsAt: '2026-11-23T01:00:00Z' }],
     )
     assert.deepEqual(stale.map(x => [x.delta, x.didReset]), [[-1, false]])
+    // An "after" reading from an older window than the "before" one is stale.
+    const older = limitDeltas(
+      [{ kind: 'seven_day', percentUsed: 65, resetsAt: '2026-11-23T01:00:00Z' }],
+      [{ kind: 'seven_day', percentUsed: 96, resetsAt: '2026-11-16T01:00:00Z' }],
+    )
+    assert.deepEqual(older, [])
   })
 
   test('limit deltas are per window, and a reset in between counts from the reset', () => {
@@ -606,7 +691,7 @@ describe('the next message and plan limits', () => {
       [{ kind: 'seven_day', percentUsed: 65, resetsAt: 'a' }, { kind: 'five_hour', percentUsed: 98, resetsAt: 'x' }],
       [{ kind: 'seven_day', percentUsed: 65.4, resetsAt: 'a' }, { kind: 'five_hour', percentUsed: 1.5, resetsAt: 'y' }],
     )
-    assert.deepEqual(d.map(x => [x.label, x.delta, x.didReset]), [['Weekly', 0.4, false], ['5-hour', 1.5, true]])
+    assert.deepEqual(d.map(x => [x.label, x.delta, x.didReset]), [['每周', 0.4, false], ['5 小时', 1.5, true]])
   })
 })
 
@@ -619,9 +704,9 @@ describe('formatting', () => {
     assert.equal(fmtTokens(950), '950')
     assert.equal(fmtTokens(12_345), '12k')
     assert.equal(fmtTokens(1_420_000), '1.42M')
-    assert.equal(fmtDuration(35_000), '35s')
-    assert.equal(fmtDuration(2 * HOUR + 13 * MIN), '2h 13m')
-    assert.equal(fmtDuration(30 * HOUR), '1d 6h')
+    assert.equal(fmtDuration(35_000), '35秒')
+    assert.equal(fmtDuration(2 * HOUR + 13 * MIN), '2小时13分')
+    assert.equal(fmtDuration(30 * HOUR), '1天6小时')
   })
 })
 
@@ -635,7 +720,7 @@ describe('the view the mod draws', () => {
     const v = withLive(base, live, [{ at: T0 + 5 * MIN + 20, deltas: [{ label: 'Weekly', delta: 0.2, didReset: false }] }], '1h', T0 + 6 * MIN, [
       { key: 'c1', at: T0 + 6 * MIN, model: 'claude-opus-5-5', input: 0, output: 4_000, read: 203_000, write: 0, kind: 'compact' },
     ])
-    assert.deepEqual(v.rows.map(r => [r.n, r.prompt.slice(0, 11), r.cache]), [[1, 'first', 'first'], [2, 'second', 'warm'], [0, 'Compaction:', 'none']])
+    assert.deepEqual(v.rows.map(r => [r.n, r.prompt.slice(0, 11), r.cache]), [[1, 'first', 'first'], [2, 'second', 'warm'], [0, '压缩：Claude 总', 'none']])
     assert.deepEqual(v.rows[1]!.limits, [{ label: 'Weekly', delta: 0.2, didReset: false }])
     assert.equal(v.totals.messages, 2)
     assert.ok(v.totals.usd > base.totals.usd)
@@ -643,6 +728,48 @@ describe('the view the mod draws', () => {
 })
 
 describe('live rows and the transcript', () => {
+  test('requests before the first message count in the totals, and a live seed is not counted again', () => {
+    const t = parseTranscript(lines(
+      reply(T0, 'pre', { read: 5000 }),
+      prompt(T0 + 1000, 'first'),
+      reply(T0 + 2000, 'a', { read: 6000 }),
+    ))
+    assert.equal(t.preamble.length, 1)
+    const s = analyzeSession(t.exchanges, { price: priceFor, ttl: '1h' }, t.preamble)
+    assert.equal(s.total.requests, 2)
+    assert.ok(s.claude.usd > 0)
+    const base = buildTranscriptView(t, '1h', T0 + 3000)
+    assert.equal(base.totals.requests, 2)
+    assert.deepEqual(base.rows.map(r => r.prompt), ['first'])
+    const step = { key: 't2#0', at: T0 + 10 * MIN, end: T0 + 10 * MIN + 1000, model: 'claude-opus-5-5', input: 2, output: 100, read: 203_000, write: 500, kind: 'main' as const }
+    const live = [{ id: 't2', at: T0 + 10 * MIN, prompt: 'second', origin: 'human', open: false, reqs: [step] }]
+    const v = withLive(base, live, [], '1h', T0 + 11 * MIN)
+    // The live pass seeds the transcript's last request to judge against; it must not be counted again.
+    assert.equal(v.totals.requests, base.totals.requests + 1)
+    const extra = requestCost(reqOfLive(step, '1h'), priceFor, '1h')
+    assert.ok(Math.abs(v.totals.usd - (base.totals.usd + extra)) < 1e-9)
+  })
+
+  test('a turn the transcript holds in part keeps its later requests on its row', () => {
+    const t = parseTranscript(lines(
+      prompt(T0, 'first'),
+      reply(T0 + 1000, 'a', { read: 200_000, w1h: 2_000, out: 1_500 }),
+    ))
+    const base = buildTranscriptView(t, '1h', T0 + 10_000)
+    const first = { key: 't2#0', at: T0 + 500, end: T0 + 2_000, model: 'claude-opus-5-5', input: 2, output: 100, read: 202_000, write: 500, kind: 'main' as const }
+    const later = { key: 't2#1', at: T0 + 20_000, end: T0 + 21_000, model: 'claude-opus-5-5', input: 2, output: 100, read: 203_000, write: 500, kind: 'main' as const }
+    const live = [{ id: 't2', at: T0 + 500, prompt: 'first', origin: 'human', open: true, reqs: [first, later] }]
+    const v = withLive(base, live, [], '1h', T0 + 30_000)
+    assert.equal(v.rows.length, 1)
+    assert.equal(v.rows[0]!.open, true)
+    assert.equal(v.rows[0]!.mainReqs, 2)
+    assert.equal(v.lastMain?.at, T0 + 20_000)
+    const extra = requestCost(reqOfLive(later, '1h'), priceFor, '1h')
+    assert.ok(Math.abs(v.totals.usd - (base.totals.usd + extra)) < 1e-9)
+    // The request already in the transcript is not counted again.
+    assert.equal(v.totals.requests, base.totals.requests + 1)
+  })
+
   test('a live exchange the transcript already holds adds no row, however late its turn started', () => {
     const t = parseTranscript(lines(
       prompt(T0, 'first'),
@@ -724,14 +851,14 @@ describe('the HTML report', () => {
     ))
     const report = analyzeSession(t.exchanges, { price: priceFor, ttl: '1h' }, t.preamble)
     const html = htmlReport({ file, parsed: t, report, ttl: '1h', generatedAt: T0 + 2 * HOUR })
-    assert.ok(html.includes('compacted after the last request'))
+    assert.ok(html.includes('上次请求后已压缩'))
     assert.ok(html.includes('class="num strong">≈'))
     assert.ok(html.includes('<td class="num">≈'))
-    assert.ok(html.includes('marks figures that include estimated output'))
+    assert.ok(html.includes('标记包含估算输出的数字'))
     // Without the compaction and the estimate, neither appears.
     const plain = parseTranscript(lines(prompt(T0, 'q'), reply(T0 + 1000, 'p', { read: 5000 })))
     const plainHtml = htmlReport({ file, parsed: plain, report: analyzeSession(plain.exchanges, { price: priceFor, ttl: '1h' }, plain.preamble), ttl: '1h', generatedAt: T0 + 2 * MIN })
-    assert.ok(!plainHtml.includes('compacted after the last request'))
+    assert.ok(!plainHtml.includes('上次请求后已压缩'))
     assert.ok(!plainHtml.includes('class="num strong">≈'))
   })
 })
@@ -982,6 +1109,16 @@ describe('the weekly share estimate', () => {
     assert.deepEqual(cal.reset, { at: at(30), pct: 56 })
     // Kept, the 98% would anchor a 41-point climb from 57%.
     assert.equal(cal.points, 0)
+  })
+
+  test('a stale reading left over from before a reset is not the newest reading', () => {
+    const at = (m: number) => S + m * MIN
+    const run = (m: number, pct: number): SeenRun => ({ first: at(m), last: at(m), pct, resets: RESET })
+    // The stale 98% is the newest run, with no later reading yet.
+    const seen = [run(0, 97), run(5, 98), run(30, 56), run(31, 98)]
+    const cal = calibrate([{ id: 'c', at: at(31), spend: steady(at(0), at(31), 1), seen }], at(31) + HOUR)
+    assert.deepEqual(cal.latest, { pct: 56, resets: RESET, at: at(30) })
+    assert.deepEqual(cal.reset, { at: at(30), pct: 56 })
   })
 
   test('the calibration keeps the newest reading any chat saw, for the pane to read the week from', () => {

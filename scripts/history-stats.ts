@@ -40,12 +40,26 @@ for (const f of sorted) {
   try {
     parsed = loadSession(f).parsed
   } catch (err) {
-    console.error(`skipped ${f.id}: ${(err as Error).message}`)
+    console.error(`跳过 ${f.id}：${(err as Error).message}`)
     continue
   }
   sessions += 1
   const rep = analyzeSession(parsed.exchanges, { price: priceFor, ttl: parsed.ttl ?? '1h' }, parsed.preamble)
   let sessionPenalty = 0
+  // Requests before the first message have no row but are part of the session's cost.
+  for (const q of parsed.preamble) {
+    if (seen.has(q.key)) continue
+    seen.add(q.key)
+    requests += 1
+    const usd = requestCost(q, priceFor)
+    total += usd
+    if (q.kind === 'advisor') {
+      advisor.n += 1
+      advisor.usd += usd
+      if (q.agentId) advisor.inAgents += 1
+    }
+    if (q.estimated) estimated += 1
+  }
   for (const r of rep.reports) {
     const fresh = new Set<string>()
     for (const q of r.ex.reqs) {

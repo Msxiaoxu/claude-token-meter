@@ -2,5 +2,5 @@
   "name": "usage-meter",
   "private": true,
   "type": "module",
-  "description": "Node side of the usage-meter mod: the CLI report and the transcript summarizer the mod runs for large sessions."
+  "description": "用量计模组的 Node 侧：命令行报告，以及模组为大会话运行的转录摘要器。"
 }

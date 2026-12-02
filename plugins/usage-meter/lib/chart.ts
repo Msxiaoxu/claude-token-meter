@@ -126,9 +126,9 @@ function roundedTop(x: number, y: number, w: number, h: number, r: number): stri
   return `M${x.toFixed(2)},${(y + h).toFixed(2)}V${(y + rr).toFixed(2)}Q${x.toFixed(2)},${y.toFixed(2)} ${(x + rr).toFixed(2)},${y.toFixed(2)}H${(x + w - rr).toFixed(2)}Q${(x + w).toFixed(2)},${y.toFixed(2)} ${(x + w).toFixed(2)},${(y + rr).toFixed(2)}V${(y + h).toFixed(2)}Z`
 }
 
-/** Whether a message hit a lapsed cache, on your message or mid-turn. */
+/** Whether a message hit a lapsed cache, on your message (cold or partial) or mid-turn. */
 export function isColdRow(r: MeterRow): boolean {
-  return r.cache === 'cold' || r.midTurn.length > 0
+  return r.cache === 'cold' || r.cache === 'partial' || r.midTurn.length > 0
 }
 
 /** The chart's frame: margins, the scale's top, and where a value sits. */

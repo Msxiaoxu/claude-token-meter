@@ -1,222 +1,222 @@
-# Usage Meter: design notes
+# 用量计：设计笔记
 
-Decisions made while building this, and why. The person who asked for it was away, so every open question was decided here and written down instead of asked.
+构建过程中做出的决定，以及原因。提出需求的人当时不在，所以每个悬而未决的问题都在这里做了决定并写下来，而不是去问。
 
-## The ask
+## 需求
 
-See how much usage each message used up, in the Claude desktop app: your message, and Claude's reply. Make the "came back after hours and one message ate my limit" effect visible.
+在 Claude 桌面应用里看清每条消息用了多少用量：你的消息和 Claude 的回复。让"离开几小时后回来，一条消息吃掉一大块限额"的效果变得可见。
 
-## What "usage per message" means
+## “每条消息的用量”指什么
 
-Claude bills per **API request**, not per message. One message usually sets off many requests:
+Claude 按 **API 请求**计费，不按消息。一条消息通常触发许多请求：
 
-- the tool loop, where every round trip re-sends the whole conversation;
-- subagents and workflow agents;
-- the advisor, which runs inside a request on another model.
+- 工具循环，每一次往返都重发整个对话；
+- 子代理和工作流代理；
+- 顾问，它在一次请求内部、在另一个模型上运行。
 
-The rule used everywhere:
+各处通行的规则：
 
-| Row | What it counts | Why |
+| 行 | 统计什么 | 原因 |
 | --- | --- | --- |
-| **You** | The input side of the first main-thread request after your message: cache reads, cache writes and uncached input. When that request calls the advisor, only its first executor pass counts here; the second re-reads the conversation for Claude's work. | What your message costs before Claude does anything: reading the conversation so far plus your text. It's the row the idle penalty lands on. |
-| **Claude** | That request's output, plus every later request of the exchange: tool loop, subagents, workflow agents, the advisor, server-side passes | The work Claude chose to do to answer. |
+| **你** | 你的消息之后第一次主线程请求的输入部分：缓存读取、缓存写入和未缓存输入。当那次请求调用顾问时，这里只计第一次执行器 pass；第二次会为 Claude 的工作重读对话。 | 这是 Claude 行动之前你的消息的费用：读取到此为止的对话加上你的文本。空闲惩罚落在这一行。 |
+| **Claude** | 那次请求的输出，加上这次交换之后的每一次请求：工具循环、子代理、工作流代理、顾问、服务端 pass。 | Claude 为回答选择去做的工作。 |
 
-An **exchange** is one prompt line and everything it set off, up to the next prompt. The prompt line can be:
+**一次交换**是一行提示以及它触发的一切，直到下一行提示。提示行可以是：
 
-- your typed message;
-- a background task's notification;
-- a message queued while Claude worked (delivered into the running turn, so it starts no turn of its own);
-- another session's message, or any notice from a non-human origin, that arrives while Claude is idle.
+- 你键入的消息；
+- 后台任务的通知；
+- Claude 工作时排队的消息（送入正在运行的一轮，所以它自己不开启新的一轮）；
+- 另一会话的消息，或其他非人类来源的通知，在 Claude 空闲时到达。
 
-Rows are worded by what started them. A row the person started (typed, from a phone, queued) says "you were away"; one a notification or another session started says what woke Claude and when.
+行的措辞取决于谁发起了它。人发起的行（键入、来自手机、排队）说"你离开了"；通知或另一会话发起的行说明唤醒 Claude 的是什么、在何时。
 
-Prompt-less usage gets its own **background** rows. Today that means the compaction summary request, which the mod sees live.
+没有提示的用量有自己的一行**后台**记录。目前这指的是压缩的总结请求，模组实时看到它。
 
-## Units
+## 单位
 
-1. **Tokens.** Ground truth, read from the API's own usage report.
-2. **API-equivalent dollars.** List prices from `lib/pricing.ts`, with Claude Code 2.1.321's own formula:
-   - writes the API did not split by lifetime are priced at the 5-minute rate;
-   - `inference_geo: "us"` costs 10% more;
-   - each web search costs $0.01.
+1. **Token。** 基准事实，读自 API 自己的用量报告。
+2. **API 等价美元。** 来自 `lib/pricing.ts` 的标价，用 Claude Code 2.1.321 自己的公式：
+   - API 没有按寿命拆分的写入按 5 分钟价计费；
+   - `inference_geo: "us"` 贵 10%；
+   - 每次网络搜索 $0.01。
 
-   They are a common scale, not a charge.
+   它们是共同的尺度，不是收费。
 
-   Live figures (a running message's row, the band's "this message so far", the line under each answer, compaction rows) come from the hook's four counts per request, with one write count and no lifetime split. The main conversation's writes are priced at the session's lifetime; agents' and compaction's at 5 minutes, the lifetime Claude Code gives them even on a subscription. The hook reports the API's top-level usage, which leaves out an advisor run's own tokens and has no pass split, so live figures neither price the advisor's run nor apply the first-pass rule below. The pane's row gets the exact figures when the transcript is read after the turn; the line under the answer is never redrawn.
-3. **Plan-limit points.** The change in each limit window between `turn.start` and `turn.complete`, read with `$.session.usage()`. They're coarse and account-wide, and they exist only while the mod is loaded. They're never derived from tokens. The one estimate that turns dollars into points, the weekly share, is marked ≈ and has its own section below.
-   - A window whose reset time moved forward rolled over in between; the change then counts from the reset ("reset, now X%"). A falling percentage is only the fallback for a reading without a reset time, which 2.1.321 never produces.
-   - The readings arrive with model responses. When none came in for over 2 minutes before a turn, its change also covers that gap, and the row is labelled with the earlier reading's time.
-   - Each turn's change goes to exactly one row: the latest row that started a turn, has no change yet, and began between a minute before the turn's start and 5 s after. Queued messages and background rows never take one.
+   实时数字（运行中消息的行、状态带的"本条消息截至目前"、每条回答下方的一行、压缩行）来自钩子对每次请求的四个计数，只有一个写入计数、没有寿命拆分。主对话的写入按会话的寿命计价；代理和压缩按 5 分钟，这是 Claude Code 即使订阅也给它们的寿命。钩子报告 API 顶层的用量，其中不含顾问自身运行的 token，也没有 pass 拆分，所以实时数字既不给顾问的运行计价，也不应用下文的第一次 pass 规则。转录在一轮结束后被读取时，面板的行得到精确数字；回答下方的一行永不重绘。
+3. **套餐限额点数。** 每个限额窗口在 `turn.start` 与 `turn.complete` 之间的变化，用 `$.session.usage()` 读取。它们很粗、是账户级的，且只在模组加载期间存在。永不从 token 推导。唯一把美元变成点数的估算——每周占比——标记为 ≈，在下面单独一节。
+   - 重置时间向前移动的窗口在中间滚动了；变化从重置算起（"已重置，现为 X%"）。百分比下降只是没有重置时间的读数的后备，2.1.321 从不产生这种读数。
+   - 读数随模型响应到达。当一轮之前超过 2 分钟没有读数时，它的变化也覆盖这段空档，行上标注较早读数的时刻。
+   - 每一轮的变化只归到一行：最近开始了一轮、还没有变化、且开始时间在一轮开始前 1 分钟到开始后 5 秒之间的行。排队消息和后台行从不领取。
 
-## Cold caches
+## 冷缓存
 
-The cache's clock (`cacheClock`) runs from when a request was **sent**, as the cache's own lifetime does: the api-request line Claude Code writes as it sends one, else the line the request answers (the prompt or the tool results, written a fraction of a second before). A transcript's own time for a request is when its answer's first block was written: in this project's history, a median 4 s later and up to 2 minutes after long thinking. The cache countdown, and the idle time between two requests, use the send time where there is one.
+缓存的时钟（`cacheClock`）从一次请求**发出**时算起，与缓存自身的寿命一致：取 Claude Code 发出请求时写的 api-request 行，否则取该请求所回答的行（提示或工具结果，在零点几秒前写入）。转录自己给一次请求的时间是其回答第一块写入的时间：在本项目的历史里，中位数晚 4 秒，长时间思考后最多晚 2 分钟。缓存倒计时和两次请求之间的空闲时间，在有发出时间时用发出时间。
 
-Each request is judged against the previous request of its **thread**: the main conversation, or one agent's own chain. A warm request reads from the cache what the previous request sent. So:
+每次请求都与它**线程**的上一次请求比较：主对话，或某个代理自己的链条。热的请求从缓存读取上一次请求发送的内容。所以：
 
-- `expected` = the previous request's prompt size;
-- `read` = what this request read from the cache.
+- `expected` = 上一次请求的提示大小；
+- `read` = 本次请求从缓存读取的量。
 
-| Case | Verdict |
+| 情况 | 判定 |
 | --- | --- |
-| `read / expected` ≥ 0.7 | **warm** |
-| `read / expected` ≤ 0.3 | **cold** |
-| in between | **partial** |
-| less than 4,096 tokens of context | not judged |
-| a compaction since the previous request, before your message or mid-turn | **reset** (compaction), not penalised |
-| on the same model, a prompt under 75% of the previous one (a rewind, tool-result clearing) | **reset** (shorter), not penalised. On another model the switch is judged as below: it threw the cache away whatever the size. |
+| `read / expected` ≥ 0.7 | **热** |
+| `read / expected` ≤ 0.3 | **冷** |
+| 介于两者之间 | **部分** |
+| 上下文不足 4,096 token | 不判定 |
+| 自上次请求以来有压缩，在消息之前或轮内 | **重置**（压缩），不惩罚 |
+| 同一模型上，提示不到上次的 75%（回退、清除工具结果） | **重置**（更短），不惩罚。换到另一个模型时按下面的切换判定：无论大小，它都扔掉了缓存。 |
 
-An advisor request runs the executor twice over the same conversation. It is judged by its first pass, and the next request is judged against its last pass, so neither pass is mistaken for a prompt twice its size.
+顾问请求对同一段对话运行执行器两次。它按第一次 pass 判定，而下一次请求按它最后一次 pass 判定，这样两个 pass 都不会被误认为两倍大小的提示。
 
-The reason for a cold verdict:
+冷判定的原因：
 
-- **model switch**: the model changed.
-- **idle**: the time since the previous request started reached the lifetime (minus 30 s). That time is estimated as the gap plus the previous response's output at ~100 tokens/s, because the API counts the lifetime from the start of a request.
-- **invalidated**: anything else that changed the prefix: a tool, MCP server or plugin change, fast mode, effort on models that don't keep the cache across it, a Claude Code update or an app restart. The meter can't tell which; Claude Code's `/usage` names a likely cause.
+- **模型切换**：模型变了。
+- **空闲**：自上次请求开始以来的时间达到寿命（减去 30 秒）。这段时间按"间隔加上上次响应的输出（约 100 token/秒）"估算，因为 API 从请求开始计寿命。
+- **失效**：前缀的其他任何改动：工具、MCP 服务器或插件变更、快速模式、在不保留缓存的模型上调整力度、Claude Code 更新或应用重启。用量计分不清是哪种；Claude Code 的 `/usage` 会给出可能的原因。
 
-The lifetime is the tier the thread last wrote with (`ephemeral_1h` or `ephemeral_5m`). Otherwise it's the session's (`api-request.cacheControl`), else 1 hour on a subscription and 5 minutes off one.
+寿命取该线程最后一次写入的档位（`ephemeral_1h` 或 `ephemeral_5m`）。否则取会话的（`api-request.cacheControl`），再否则订阅上 1 小时、非订阅 5 分钟。
 
-**Penalty** = re-written tokens × (write rate − read rate): what the lapse cost over a warm cache.
+**惩罚** = 重写的 token ×（写入价 − 读取价）：这次过期比热缓存多花的钱。
 
-Cold verdicts are kept per place:
+冷判定按位置分别记录：
 
-- on your message (the You row);
-- mid-turn on the main thread, each with its reason: a wait past the lifetime (a question or permission prompt answered late, or a long tool run), a model change, or a miss within the lifetime;
-- inside agents, whose cache lasts 5 minutes.
+- 你的消息上（"你"这一行）；
+- 主线程的轮内，各自带原因：超过寿命的等待（问题或权限提示回复得太晚，或工具运行很久）、模型切换，或寿命内的未命中；
+- 代理内部，它们的缓存只有 5 分钟。
 
-## Reading transcripts (`lib/transcript.ts`)
+## 读取转录（`lib/transcript.ts`）
 
-Facts from a survey of 2,400 transcript files on this machine (Claude Code 2.1.2xx to 2.1.321):
+来自对本机 2,400 个转录文件调查的事实（Claude Code 2.1.2xx 至 2.1.321）：
 
-- **Responses span several lines.** One response is one line per content block, each repeating its usage. Lines are merged by `message.id`, else `requestId`, keeping the line with the most output.
-- **Old agent lines are partial.** Lines without `stop_reason` (2.1.219 to 2.1.293 sidechains) carry a lower bound for output; it is estimated as content characters ÷ 4 when that is larger. Such requests are marked estimated, and the figures that include them carry ≈: the pane's header, row totals, Claude figures, chart tooltips and the band's last message; the CLI table's Claude and total columns, its session line and the --list/--all totals; the HTML report's Claude and Total columns, tiles and tooltips. Per-request lines carry none; --json gives counts (`estimatedRequests`). Hidden thinking is not in the file, so the estimate runs low.
-- **Iterations.** In `usage.iterations`:
-  - `message` entries add up to the top level, and carry the per-pass 5m/1h split, so they're used for it. With two or more passes (around an advisor call), the first and last are also kept apart for the cache judgement;
-  - `advisor_message` is the advisor's own run, on its own model, and the top level leaves it out, so it becomes its own request, outside every cache thread, whether the main conversation or an agent asked for it (the advisor reads uncached by design, so it is never judged a lapse);
-  - `fallback_message` is the response served, and the top level equals it, so it gives the request's tokens, model and cache split. Each declined `message` pass before it was billed too: it becomes a request of its own (a "declined attempt"), outside the cache threads.
-- **Prompts.** Every non-meta prompt line starts an exchange. So does a meta line from a non-human `origin.kind` (another session's message) when the main thread's last request did not stop for a tool, that is, when Claude was idle. `promptId` is not a key: older builds reused one per session. Interrupt markers and model-less commands start no row. A turn that starts with no prompt line at all (a meta line with no origin after Claude's turn ended, such as some hook continuations) opens no row: its requests stay in the previous row, and a long gap before them is labelled a mid-turn wait. One such case is in this machine's history.
-- **Agents** live only in their own files under `<session>/subagents/**/agent-*.jsonl`. Each is charged to the exchange that launched it: the Agent result's `agentId`, from that exchange's start. A SendMessage resume (`resumedAgentId`) counts from the moment of the resume. A Workflow result's `transcriptDir` names the run, so workflow agents go to the exchange that launched it. A resumed run keeps its run id: from the resume on, its agents go to the exchange that resumed it. Anything else goes by time.
-- **Compaction.** `compact_boundary` marks it. The summary request itself is not in the transcript. A compaction after the last main request is reported as `compactedAt`: the next message rebuilds the cache from the summary, so no estimate is quoted from the old context.
-- **Size.** Most bytes are tool results. Lines are pre-filtered by substring before `JSON.parse` and never retained, so a 360 MB transcript parses in about a second.
+- **响应跨多行。** 一个响应每个内容块一行，各自重复它的用量。行按 `message.id` 合并，否则按 `requestId`，保留输出最多的那一行。
+- **旧的代理行是部分的。** 没有 `stop_reason` 的行（2.1.219 至 2.1.293 的 sidechain）只给出输出的下界；按内容字符数 ÷ 4 估算，取较大者。这类请求标记为估算，包含它们的数字带 ≈：面板的标题、行合计、Claude 数字、图表提示和状态带的上一条消息；CLI 表格的 Claude 和合计列、会话行以及 --list/--all 合计；HTML 报告的 Claude 和合计列、卡片和提示。逐请求的行不带 ≈；--json 给出计数（`estimatedRequests`）。隐藏的思考不在文件里，所以估算偏低。
+- **迭代。** 在 `usage.iterations` 中：
+  - `message` 条目加起来等于顶层，并带每次 pass 的 5m/1h 拆分，所以用它取拆分。有两个或更多 pass 时（围绕一次顾问调用），第一次和最后一次也会单独保留，用于缓存判定；
+  - `advisor_message` 是顾问自己的运行，在它自己的模型上，顶层不含它，所以它成为独立请求，位于所有缓存线程之外，无论是主对话还是代理请求了它（顾问按设计未缓存读取，所以永不判定为过期）；
+  - `fallback_message` 是实际服务的响应，顶层等于它，所以它给出请求的 token、模型和缓存拆分。此前每个被拒绝的 `message` pass 也计过费：它成为独立请求（"被拒绝的尝试"），位于缓存线程之外。
+- **提示。** 每个非 meta 提示行都开启一次交换。非人类 `origin.kind` 的 meta 行（另一会话的消息）在主线程上次请求没有因工具而停下（即 Claude 空闲）时也开启。`promptId` 不是键：旧版本每个会话复用一个。中断标记和没有模型命令的行不开新行。完全没有提示行就开启的一轮（Claude 一轮结束后没有来源的 meta 行，比如某些钩子延续）不开行：它的请求留在上一行，之前的长时间隔被标为轮内等待。本机历史上有一个这样的例子。
+- **代理**只存在于 `<session>/subagents/**/agent-*.jsonl` 下的自己的文件里。每个代理记在启动它的交换上：Agent 结果的 `agentId`，从该交换开始时起算。SendMessage 恢复（`resumedAgentId`）从恢复时刻起算。Workflow 结果的 `transcriptDir` 标明运行，所以工作流代理记在启动它的交换上。被恢复的运行保留运行 id：从恢复起，它的代理记在恢复它的交换上。其他情况按时间归。
+- **压缩。** `compact_boundary` 标记它。总结请求本身不在转录里。最后一次主请求之后的压缩报告为 `compactedAt`：下一条消息根据摘要重建缓存，所以不会从旧上下文估算。
+- **大小。** 大多数字节是工具结果。行在 `JSON.parse` 之前按子串预过滤，且从不保留，所以 360 MB 的转录约一秒解析完。
 
-## The mod (`hooks/register.tsx`)
+## 模组（`hooks/register.tsx`）
 
-**Live capture:**
+**实时捕获：**
 
-- `turn.step` (an async generator, `yield* next(e)` once) gives each request's usage, main and agents. After each one, at most every 5 seconds, the readings are polled for the weekly ledger.
-- `turn.start` and `turn.complete` (main loop) give the plan-limit readings around each turn.
-- `session.compact` gives the summarizer's usage (a background row). The main conversation's compaction (not a subagent's, nor one only prepared in advance) also marks the next message as rebuilding from the summary.
-- `prompt.submit` gives the origin of the prompt that starts the next turn: the person, a task notification, another session. The desktop app's own notices (`<side-sessions-event>`, `<ci-monitor-event>`) arrive as plain user text with no origin, after Claude Code's reminders; `appEventOf` spots them, live and in the transcript, so their row reads as what they are ("Sessions Claude started reported back") and counts as a machine's turn, not yours. A reply made in the app starts each part with `<!-- reply N -->` and the quoted lines it answers; the row shows the person's own words (`ownWords`), the quote only when nothing else was typed.
-- `session.measure` gives the latest limits, and a weekly step for the ledger when a window moved.
+- `turn.step`（异步生成器，`yield* next(e)` 一次）给出每次请求的用量，主线程和代理都是。每次之后，最多每 5 秒，为每周账本轮询一次读数。
+- `turn.start` 和 `turn.complete`（主循环）给出每一轮前后的套餐限额读数。
+- `session.compact` 给出总结器的用量（一行后台记录）。主对话的压缩（不是子代理的，也不是仅提前准备的）还会标记下一条消息将根据摘要重建。
+- `prompt.submit` 给出开启下一轮的提示来源：人、任务通知、另一会话。桌面应用自己的通知（`<side-sessions-event>`、`<ci-monitor-event>`）以普通用户文本到达，没有来源，位于 Claude Code 的提醒之后；`appEventOf` 实时和转录里都能识别它们，所以它们的行读作本身（"Claude 启动的会话有了回音"），并计为机器的一轮，而不是你的。在应用里做出的回复每部分以 `<!-- reply N -->` 开头，并引用所回答的行；行显示人自己的话（`ownWords`），只有什么都没打时才显示引文。
+- `session.measure` 给出最新限额，窗口移动时给每周账本一个台阶。
 
-**Reconcile.** After each turn the transcript is re-read and replaces the live rows it now covers:
+**核对。** 每轮之后重读转录，替换它现在覆盖的实时行：
 
-- in-process with `$.fs.read`, which reads whole files up to 4 MiB;
-- otherwise through `node scripts/summarize.ts` (`$.process.run`), which prints the transcript's view as JSON.
+- 用 `$.fs.read` 在进程内读取，它读取最大 4 MiB 的整个文件；
+- 否则通过 `node scripts/summarize.ts`（`$.process.run`），把转录的视图打印为 JSON。
 
-A live exchange is covered when its first main request was sent before the transcript's newest main request; covered ones are dropped, newer ones stay. Their cache verdicts are seeded with the transcript's last main request.
+一次实时交换在它的第一次主请求早于转录最新的主请求时被覆盖；被覆盖的丢弃，更新的保留。它们的缓存判定以转录的最后一次主请求为种子。
 
-An agent's steps go to the message it belongs to, which `agent.spawn` says as the engine starts it: a new subagent, and one a SendMessage resumes, belong to the turn running then; one another agent starts, to where that agent belongs; a workflow's agents, to the turn that launched their run, or resumed it (a Workflow call with `resumeFromRunId`, seen on `tool.call`). An agent the meter never saw start (it started before the mod loaded) is taken to be the running turn's. Once the transcript holds an agent's message, the agent's later steps go to a "background agents" row, unless a later turn resumes it; so do steps heard with no turn running. That row never counts as running and is dropped at the next read, since the transcript files those requests under the message that launched or resumed them.
+代理的步子记在它所属的消息上，`agent.spawn` 在引擎启动它时说明：新的子代理，以及 SendMessage 恢复的，属于当时运行的那一轮；另一个代理启动的，属于那个代理所在处；工作流的代理，属于启动或恢复其运行的那一轮（带 `resumeFromRunId` 的 Workflow 调用，在 `tool.call` 上看到）。用量计从未见到启动的代理（在模组加载前开始）按运行时的那一轮处理。一旦转录包含某个代理的消息，该代理之后的步子记在"后台代理"行，除非之后的一轮恢复它；没有轮次运行时听到的步子也一样。这一行永不视为运行中，并在下次读取时丢弃，因为转录把这些请求归在启动或恢复它们的消息下。
 
-One case stays approximate: a workflow whose launching turn ended before its first agent started, while a later message runs, has its agents counted in that later message's live figures until the next read. The pane row is corrected at the read; the line under that message's answer is not.
+有一种情况保持近似：启动它的那一轮在其第一个代理开始前就结束了的工作流，在之后的消息运行时，其代理在下次读取之前计入那条后续消息的实时数字。面板的行在读取时修正；那条消息回答下方的行不修正。
 
-A `/clear` or resume changes the transcript path. Everything restarts at once, and a read of the old file still in flight is discarded (a session generation counter). Two spellings of one path (slashes, drive-letter case) are the same file.
+`/clear` 或恢复会改变转录路径。一切立即重启，仍在进行中的旧文件读取被丢弃（会话代次计数器）。同一路径的两种拼写（斜杠、盘符大小写）是同一个文件。
 
-**Finding the transcript:**
+**查找转录：**
 
-- the path comes from the `classic.*` events (`transcript_path`);
-- a mod loaded mid-session hears none of those, so it is found from `$.session.id()` under `<config>/projects/<slug>/<id>.jsonl`, scanning project folders as a fallback.
+- 路径来自 `classic.*` 事件（`transcript_path`）；
+- 会话中途加载的模组听不到这些事件，所以从 `$.session.id()` 出发，在 `<config>/projects/<slug>/<id>.jsonl` 下查找，找不到时扫描项目文件夹作为后备。
 
-**State.** All state the drawings read is in `$.state`, declared in `types/index.d.ts`:
+**状态。** 绘制读取的所有状态都在 `$.state` 中，在 `types/index.d.ts` 声明：
 
-- the view;
-- the live exchanges;
-- the limit log;
-- the readings;
-- the transcript path;
-- UI toggles;
-- a 30-second tick for the countdown;
-- the weekly calibration.
+- 视图；
+- 实时交换；
+- 限额日志；
+- 读数；
+- 转录路径；
+- UI 开关；
+- 倒计时用的 30 秒 tick；
+- 每周校准。
 
-Lists are capped. The weekly ledger is the one thing kept outside the session, in `$.store` (below).
+列表有上限。每周账本是唯一保存在会话之外的东西，在 `$.store` 中（下文）。
 
-**Drawing.**
+**绘制。**
 
-- *Pane:* quiet labelled sections (this chat, weekly limit, cache, cost per message, messages), one prominent number in each and the detail in muted text, after Refactoring UI's hierarchy, Linear's calm, low-chrome density and Tufte's word-sized graphics. On desktop, small SVGs carry the graphics: a split bar of your messages against Claude's replies, a countdown meter for the cache, and a chart of the last 40 messages. On the desktop the chart is one Svg per message (`chartSlots`), each in a keyed Box that is its own hover target: hovering lights the column, reveals the message's number, cost and first words beside the section's title (a `scope` group, so the readout sits outside the column), and shows ↓ under the bar. Pressing ↓ scrolls the pane to the row (`$.ui.scroll` to the row's key, then `nearest` to its Details button in case a Box key is no target), and the column and row stay lit for six seconds, so a press that landed can be told from a scroll that didn't move; a toast says so when both scrolls are refused. An Svg can't say where it was clicked and a Button holds only text, so ↓ is the click target. It sits in the layout, in a row kept for it: the pointer passes through an absolutely placed box to its parent, so a button floated over the bar never gets the click. That row has no width of its own, so a ↓ wider than a narrow column spills over both sides, centered, instead of widening the column and shifting every bar after it: hovering changes how the chart looks, never where anything is. Mobile and the editor keep the single SVG with tooltips (`miniChartSvg`), since mobile draws each Svg in a web view of its own; the terminal gets a text meter and a sparkline. The account's limits as such are left out, since the app already shows them; the weekly limit section is about this chat's part of the weekly one. It shows this chat's share since the last weekly reset (`weekWindow`, from the newest reading this chat or the calibration has): this chat's own ledger series (`chatSeries`, so a fork's copied history stays out) since the window began, times the rate, and the reset time, on a meter of the whole limit split by chat (`stackedMeterSvg`): this chat in orange, each other chat here in a color of its own (the four biggest by name, else three and the rest together; colors in the order the chats first spent this week, so a chat that grows past another keeps its color; the hues follow the dataviz reference palette, skipping blue, which means your messages, and the status colors, and pass its checks on both surfaces), and Unknown in gray: the reading's percent less every chat's estimate, which is what the meter can't see (claude.ai, the phone, another computer, a chat on an older meter). A list under the bar names each part with its share, in the bar's order. The other chats come from their ledger entries, which carry each chat's title (its session title from the settings hooks' events, else its first message); the calibration works out each one's dollars since the window began (`weekByChat`). After a reset inside the week (`lastReset`: the reading dropped, as with a Fable reset), the section counts from the moment a chat here first saw the drop: each chat's spend since then, and what the reading showed at that moment as one darker gray part, first, "Used before" that time, since the meter can't tell whose that use was (it also holds use elsewhere between the reset and that moment). A reading left over from before the reset and seen just after it (nearer the old level than the new, within 10 minutes) is set aside, so it can't pass for a second reset or a climb of many points (`withoutStale`); a message whose turn spans the drop says the limit reset rather than showing a negative change. Until the rate is ready the bar is the account's use alone, the section shows the account-wide change measured around the chat's messages this week, as text only, never drawn as the chat's slice, and the list gives each chat's dollars this week. Messages are newest first, 80 drawn, each as two lines: the prompt and its cost, then its number and time with a dim Details toggle and its weekly share (`weeklyShare`) as prominent as the cost: the estimate (≈) once calibrated, else the measured change ("+1%", or "<1%" when the reading didn't move). A third line appears only when a cache lapsed. The rest of a row (the You/Claude split, the full explanation, the measured plan change, the request lines) and the notes on the figures sit behind toggles; the notes say what the weekly estimate is based on (or how far its calibration has got) and what makes it run high.
-- *Sample data:* `/usage-meter demo` draws the pane from `lib/demo.ts` (a made-up chat of ten messages, three other chats, the weekly estimate calibrated) with "Sample data" at the top, so the whole pane, the weekly split by chat included, can be seen before a person's own data gets there, and the README's screenshot shows no one's real chats. Display only: nothing of it reaches the ledger, the calibration or the store.
-- *Band above the prompt:* the cache countdown, or what the next message will cost to re-write.
-- *Toast:* when a turn this load saw finish had to re-write the conversation (its first request found the cache fully lapsed, or a mid-turn request did) and those lapses cost $0.25 or more; agents' lapses aren't counted toward it. Never about an older message, on a reload or a resume.
-- *The line under each answer:* the weekly share once calibrated, and each lapse with its own figure: the first request's (worded by why), mid-turn ones, agents'.
+- *面板：* 安静的分节标签（本对话、每周限额、缓存、每条消息的费用、消息），每节一个醒目数字，细节用弱化文字，遵循 Refactoring UI 的层次、Linear 的平静、低装饰密度和 Tufte 的词号图形。桌面端用小 SVG 承载图形：你的消息与 Claude 回复的拆分条、缓存的倒计时计、最近 40 条消息的图表。桌面端图表每条消息一个 Svg（`chartSlots`），各自放在带 key 的 Box 里作为悬停目标：悬停点亮该列，在本节标题旁显示消息编号、费用和开头文字（用 `scope` 组，所以读数在列之外），并在柱下显示 ↓。按 ↓ 会把面板滚动到该行（`$.ui.scroll` 到行的 key，再 `nearest` 到它的详情按钮，以防 Box key 不是目标），列和行点亮六秒，这样按下了的点击可以和没滚动的滚动区分开；两次滚动都被拒绝时用提示说明。Svg 说不清自己哪里被点，Button 只装文字，所以 ↓ 是点击目标。它放在布局中专门为它保留的一行：指针会穿过绝对定位的盒子到其父级，所以浮在柱上的按钮永远收不到点击。这一行没有自己的宽度，所以比窄列更宽的 ↓ 会居中溢出到两侧，而不是加宽列、把后面每根柱子推走：悬停只改变图表的样子，从不改变任何东西的位置。移动端和编辑器保留带提示的单个 SVG（`miniChartSvg`），因为移动端每个 Svg 在自己的 web 视图里绘制；终端得到文字计和迷你折线。账户的限额本身省略，因为应用已经显示；每周限额一节讲的是本对话在整体每周限额中的部分。它显示本对话自上次每周重置以来的份额（`weekWindow`，取本对话或校准的最新读数）：本对话自己的账本序列（`chatSeries`，所以分支复制的历史不算）自窗口开始乘以比率，以及重置时间，画在整个限额按对话拆分的计上（`stackedMeterSvg`）：本对话橙色，本机其他每个对话各自的颜色（按名字取最大的四个，否则三个加其余合计；颜色按各对话本周首次花费的顺序，所以超过别人的对话保留自己的颜色；色调遵循 dataviz 参考调色板，跳过代表你消息的蓝色和状态色，并通过它在两种表面上的检查），未知为灰色：读数百分比减去每个对话的估算，也就是计量器看不到的东西（claude.ai、手机、另一台电脑、旧版用量计上的对话）。条形图下的列表按条形图顺序列出每一部分及其份额。其他对话来自它们的账本条目，条目带每个对话的标题（来自设置钩子事件的会话标题，否则第一条消息）；校准计算各自自窗口开始以来的美元数（`weekByChat`）。在一周内重置之后（`lastReset`：读数下降，如 Fable 重置），本节从本机某个对话首次看到下降的时刻算起：各对话此后花费，以及当时读数显示的量作为第一块较深的灰色部分，即"该时间前已用"，因为用量计分不清那是谁的用量（重置与该时刻之间在别处的使用也包含在内）。重置前遗留、刚在重置后看到的读数（更接近旧水平而非新水平，10 分钟内）会被搁置，以免被当作第二次重置或多点的攀升（`withoutStale`）；跨越下降的那一轮的消息说限额重置，而不是显示负变化。比率就绪前，条形图只画账户用量，本节以纯文字显示本周围绕该对话消息测得的账户级变化，永不画成该对话的份额，列表给出各对话本周的美元数。消息最新的在前，画 80 条，每条两行：提示和它的费用，然后是编号和时间、弱化的详情开关，以及和费用同样醒目的每周占比（`weeklyShare`）：校准后是估算（≈），否则是实测变化（"+1%"，读数没动时 "<1%"）。只有缓存过期时才出现第三行。行的其余部分（你/Claude 拆分、完整解释、实测套餐变化、请求行）和数字说明都在开关后面；说明会讲每周估算的依据（或校准进度）以及什么会让它偏高。
+- *示例数据：* `/usage-meter demo` 用 `lib/demo.ts` 绘制面板（十条消息的虚构对话、三个其他对话、已校准的每周估算），顶部写"示例数据"，这样在个人数据到来之前就能看到整个面板（含按对话的每周拆分），README 截图也不显示任何人的真实聊天。仅显示：任何内容都不进入账本、校准或存储。
+- *输入框上方的状态带：* 缓存倒计时，或下一条消息重写的费用。
+- *提示（toast）：* 当本次加载看到结束的一轮不得不重写对话（它的第一次请求发现缓存完全过期，或轮内的请求如此）且这些过期花费 $0.25 或更多时；代理的过期不计入。永不针对旧消息、重载或恢复。
+- *每条回答下方的一行：* 校准后的每周占比，以及每次过期各自的数字：第一次请求的（按原因措辞）、轮内的、代理的。
 
-## The weekly share (`lib/weekly.ts`)
+## 每周占比（`lib/weekly.ts`）
 
-**The ask.** Show what share of the weekly limit each message used ("≈0.12% of weekly"), and make sure five chats running at once don't throw the figure off.
+**需求。** 显示每条消息用了每周限额的多少（"≈0.12% 每周"），并确保五个对话同时运行不会把数字算歪。
 
-**Why it is estimated.** Claude Code 2.1.321 gives plugins only the `five_hour` and `seven_day` windows, as a percentage "with at most one decimal". On this account they move in whole-point steps, so the change measured around one message reads +0% or +1%.
+**为什么是估算。** Claude Code 2.1.321 只把 `five_hour` 和 `seven_day` 窗口给插件，且是"最多一位小数"的百分比。在本账户上它们以整点步进，所以围绕一条消息测得的变化读作 +0% 或 +1%。
 
-**The method.** The steps themselves are exact. Between the moment the reading first showed 41% and the moment it first showed 45%, the window moved 4 points, and the meter knows what was spent in between. The rate is points ÷ API-equivalent dollars, and a message's share is its dollars × the rate. Anthropic publishes no formula for plan usage, so this assumes it runs in proportion to API prices, measured on the person's own account.
+**方法。** 台阶本身是精确的。从读数首次显示 41% 的时刻，到首次显示 45% 的时刻，窗口移动了 4 点，而用量计知道这期间花了多少。比率是点数 ÷ API 等价美元，消息的占比是它的美元数 × 比率。Anthropic 未公布套餐用量的公式，所以这假设它按 API 价格的比例运行，并在本人的账户上实测。
 
-**Pooled across chats.** The readings are account-wide, so a chat that divided the points by its own spend while four others worked would put every share about five times too high.
+**跨对话汇总。** 读数是账户级的，所以如果一个对话在另外四个工作时只用自己的花费去除点数，每个占比都会高出约五倍。
 
-- Every chat running the meter keeps a ledger entry in `$.store` under `ledger1:<session id>`: its spend by the minute, and the weekly readings it saw. The calibration reads every chat's entry.
-- **One key per chat**, because of how 2.1.321 keeps the store: one JSON file for the plugin. `get` reads the file afresh, and `set` locks it across processes, re-reads it, replaces one key and rewrites the whole file (checked in the binary). A shared key written by get-modify-set from several chats would lose updates; a key per chat cannot.
-- **Compact strings** (base-36 pairs), because the file is rewritten pretty-printed on every write and all keys together are capped at 4 MiB. Entries are kept 8 days, and any chat deletes one older than that.
-- A chat writes its entry within 30 seconds of a new request or reading, at once when it sees a step, and after each transcript read.
+- 每个运行用量计的对话在 `$.store` 中以 `ledger1:<会话 id>` 保存一条账本条目：按分钟的美元，以及它看到的每周读数。校准读取每个对话的条目。
+- **每个对话一个键**，因为 2.1.321 这样保存存储：插件一个 JSON 文件。`get` 重读文件，`set` 跨进程加锁、重读、替换一个键并重写整个文件（在二进制里确认过）。共享键若由多个对话 get-modify-set 写入会丢更新；每对话一个键不会。
+- **紧凑字符串**（base-36 对），因为文件每次写入都会美化重写，所有键合计上限 4 MiB。条目保留 8 天，任何对话都可以删除更旧的。
+- 对话在新请求或读数后 30 秒内写入自己的条目，看到台阶时立即写，每次转录读取后也写。
 
-**Spend comes from the transcript.** The hook's live usage leaves out the advisor model's own run, about $2.40 a call at Fable 5.2's rates for a 225k-token conversation, and a denominator without it would put every share too high. So a chat's spend is:
+**花费来自转录。** 钩子的实时用量不含顾问模型自己的运行，按 Fable 5.2 的价格、225k token 的对话每次约 $2.40，缺了它的分母会让每个占比偏高。所以一个对话的花费是：
 
-- its transcript's own requests, priced as the rows are (`MeterView.spend`, built before the row cap, so it survives the Node helper's JSON);
-- the live requests the transcript doesn't hold yet, judged request by request: a main-thread request sent after the transcript's newest one, or an agent's that finished after the read;
-- compaction's summary requests, which the transcript never holds.
+- 它转录自己的请求，按行同样的方式计价（`MeterView.spend`，在行数上限之前构建，所以能通过 Node 助手的 JSON）；
+- 转录尚未持有的实时请求，逐个请求判定：在转录最新请求之后发出的主线程请求，或读取之后完成的代理请求；
+- 压缩的总结请求，转录永不持有。
 
-A forked session's file starts with its original's history, copied under the original's `sessionId` (two such files on this machine, one with 711 copied response lines). Only lines carrying the file's own session id count, or the same requests would be in two chats' ledgers. A chat that has never seen a weekly reading (an API key: its spend isn't the plan's) writes nothing.
+分支会话的文件以原会话的历史开头，拷贝在原来的 `sessionId` 下（本机有两个这样的文件，其中一个有 711 行拷贝的响应）。只有带文件自己会话 id 的行才计数，否则同样的请求会出现在两个对话的账本里。从未见过每周读数的对话（API key：它的花费不是套餐的）什么都不写。
 
-**Readings.**
+**读数。**
 
-- Every response, an agent's included, carries the readings and updates the session's, and the engine drops one older than the last it applied (checked in the binary). So the readings are polled after each request, at most every 5 seconds, and on a `session.measure` whose `changed` includes `rateLimits`.
-- Never at `turn.start`: that reading is the last response's, possibly hours old.
-- A chat folds its readings into runs: the value, the window's reset time, when the value was first known (the end of the response that first reported it), and the latest time it was known to hold (the start of the last request that reported it). An hour with no reading starts a new run.
+- 每个响应，包括代理的，都带读数并更新会话的读数，引擎会丢弃比已应用的更旧的读数（在二进制里确认过）。所以每次请求后轮询读数，最多每 5 秒一次，以及 `session.measure` 的 `changed` 包含 `rateLimits` 时。
+- 从不在 `turn.start` 读：那里的读数是上一个响应的，可能已过去几小时。
+- 对话把读数折叠成串：值、窗口的重置时间、值首次已知的时间（首次报告它的响应的结束）、已知保持的最新时间（报告它的最后一次请求的开始）。一小时没有读数就开启新串。
 
-**The calibration.**
+**校准。**
 
-- Readings are grouped by window (reset times within an hour) and split into spells wherever no chat had a reading for an hour, and wherever the reading drops 2 points or more below the highest seen before it in the same window: a reset inside the week (`RESET_DROP`), of the whole limit or of one model's part of it, as a Fable reset gives Fable's use back. Claude Code passes plugins only the overall weekly window, so a reset like that shows only as the reading dropping; a stale reading from another chat is at most a step behind. Splitting there lets the steps after a reset count: they sit below values already seen that week, so in one spell none of them could anchor.
-- In each spell, a value counts as an **anchor** when a lower value was known to hold at most 10 minutes before it was first seen. The step happened inside that bracket, and the chats' spend inside it is how far the stretch's end could be off. A lower reading that arrives after a higher one (another chat's stale value) is no evidence.
-- A spell's stretch runs from its first anchor to its last. The rate is all the stretches' points over all their spend, with each minute's dollars counted in proportion to the part of the minute inside.
-- An idle spell boundary leaves out the points crossed while no chat here was working: use elsewhere while this computer was idle (the phone overnight) never enters the rate.
-- Steps from the last 2 minutes wait, so every working chat has written its entry (never more than 30 seconds behind).
-- It looks back 7 days.
-- It shows once the stretches span 3 points and the spend inside the anchors' brackets stays under a quarter of the spend measured. Until then each message shows the measured change, and the pane's notes say how many points the calibration has.
-- A chat works the calibration out again shortly after it loads, before the line under an answer and every 2 minutes (at most once a minute), and just over 2 minutes after it sees a step.
+- 读数按窗口分组（重置时间相差一小时内），并在"没有任何对话有一小时读数"处、以及"读数比同一窗口此前所见最高值低 2 点或更多"处分割成段：一周内的重置（`RESET_DROP`），整个限额的或某一模型那部分的，比如 Fable 重置归还 Fable 的用量。Claude Code 只把整体每周窗口给插件，所以这种重置只表现为读数下降；其他对话的陈旧读数最多落后一档。在这里分割，能让重置之后的台阶计入：它们低于本周已见过的值，所以在同一段里没有一个能当锚。
+- 每段中，当一个较低的值已知在某个值首次出现前最多 10 分钟内保持有效，后者算作**锚**。台阶发生在这个区间内，区间内对话的花费决定该拉伸末端可能偏差多少。较晚到达的较低读数（其他对话的陈旧值）不是证据。
+- 一段的拉伸从其第一个锚到最后锚。比率是所有拉伸的点数除以所有花费，每分钟的美元按该分钟落在区间内的比例计入。
+- 空闲的段边界排除本机没有对话工作时跨越的点数：本机空闲时在别处的使用（夜间手机）永不进入比率。
+- 最近 2 分钟的台阶等待，好让每个工作的对话写完条目（最多落后 30 秒）。
+- 向前看 7 天。
+- 当拉伸跨越 3 个点、且锚区间内的花费低于已测花费的四分之一时显示。在那之前每条消息显示实测变化，面板的说明给出校准已有多少点。
+- 对话在加载后不久、每条回答下方的行之前、每 2 分钟（最多每分钟一次）以及看到台阶后两分多钟时重新计算校准。
 
-**Considered and not done.**
+**考虑过但没做。**
 
-- *Calibrating on this chat's own spend:* about five times too high with five chats.
-- *Summing spend from every transcript on disk*, which would also see chats not running the meter: the mod reads files up to 4 MiB, this machine's transcripts run to hundreds of megabytes, and a Node pass over all of them for every calibration is too slow. The readings would still need the ledger.
-- *A Fable-specific figure:* Claude Code tracks per-model buckets (`model_scoped` on its `/usage` screen), but 2.1.321 doesn't pass them to plugins.
+- *按本对话自己的花费校准：* 五个对话时约高五倍。
+- *从磁盘上每个转录汇总花费*，这也会看到没运行用量计的对话：模组最多读 4 MiB 文件，本机的转录有数百 MB，每次校准都跑 Node 遍历全部太慢。读数仍然需要账本。
+- *Fable 专属数字：* Claude Code 在它的 `/usage` 屏幕跟踪按模型的桶（`model_scoped`），但 2.1.321 不把它们传给插件。
 
-**What makes it run high.** Use the ledger can't see while chats here are working, which moves the readings without adding to the spend:
+**什么会让它偏高。** 账本在本机对话工作期间看不到的使用，它推动读数却不增加花费：
 
-- claude.ai in a browser, the phone, or another computer;
-- a chat on this computer that hasn't loaded this version of the meter (after an update, `/reload-plugins` in each open chat);
-- a chat with the meter turned off.
+- 浏览器里的 claude.ai、手机或另一台电脑；
+- 本机上尚未加载此版本用量计的对话（更新后，在每个打开的聊天运行 `/reload-plugins`）；
+- 关闭了用量计的对话。
 
-A mix of models or caching unlike the calibration's can shift it either way. The pane's notes and the README say so.
+与校准时不同的模型组合或缓存方式会让它向任一方向偏移。面板的说明和 README 都写明了。
 
-## Tested
+## 已测试
 
-- `test/core.test.ts`: 58 unit tests on synthetic transcripts (`npm test`). The weekly share's include five chats at once against one chat spending the same (the same rate) and against one chat counting its own spend (five times too high), too few points, an idle gap with use elsewhere, a step seen too late to anchor, a weekly reset, a fork's copied history, the advisor's own run, and live requests the transcript doesn't hold yet.
-- `plugins/usage-meter/tests/meter.test.tsx`: 17 tests in the engine's own test kit (`claude plugin test`). They drive live turns and check the pane, the band and the line under each answer, on desktop and terminal, including a turn a background task started, an agent that keeps working after its message was read, and an agent a later message resumes. For the weekly share, the store is seeded with five chats' ledger entries, this one among them. The tests check the estimate beside the row's cost, in the weekly limit section (this chat's spend this week, stored and live) and under the answer; what the notes say it's based on; this chat's entry keeping what it stored before the load; the measured change shown while calibrating; a step written at once; and a chat off a subscription writing nothing.
-- `claude plugin validate` and a strict `tsc` against the build's own declarations.
-- Real headless runs of Claude Code 2.1.321 with the mod loaded, checked in the debug log:
-  - every hook ran;
-  - the transcript was found and read in-process;
-  - forced onto the Node helper, `node` ran and the summary was read.
+- `test/core.test.ts`：66 个基于合成转录的单元测试（`npm test`）。每周占比的测试包括五个对话同时运行对比一个对话花同样的钱（相同比率）、以及一个对话按自己花费计算（高五倍）、点太少、有空闲间隙且别处有使用、看到得太晚无法当锚的台阶、每周重置、分支拷贝的历史、顾问自己的运行，以及转录尚未持有的实时请求。
+- `plugins/usage-meter/tests/meter.test.tsx`：引擎自带测试套件里的 17 个测试（`claude plugin test`）。它们驱动实时轮次，检查桌面和终端上的面板、状态带和每条回答下方的一行，包括后台任务发起的一轮、消息被读取后仍在工作的代理、以及后续消息恢复的代理。每周占比部分，存储里预置五个对话的账本条目（含本对话）。测试检查行费用旁的估算、每周限额一节（本对话本周的花费，存储的和实时的）和回答下方；说明所写依据；本对话条目保留加载前存储的内容；校准期间显示实测变化；台阶立即写入；以及非订阅对话什么都不写。
+- `claude plugin validate` 和针对构建自身声明的严格 `tsc`。
+- Claude Code 2.1.321 加载本模组的真实无头运行，在调试日志里检查：
+  - 每个钩子都运行了；
+  - 转录被找到并在进程内读取；
+  - 强制走 Node 助手时，`node` 运行且摘要被读取。
 
-  The model call itself was not exercised: the standalone CLI's sign-in has expired, and signing in is the person's to do.
-- The report run over all 196 sessions on this machine.
-- The live mod in the session that built it, checked against a snapshot of what it draws: rows, plan readings and a flagged cold start. After the last fixes: the session's total within 0.1% of Claude Code's own cost figure for it, and an agent started mid-turn filed under that turn as the engine raised `agent.spawn`.
-- An adversarial review in four lenses (math and parsing, the mod API, honesty and UX, robustness and security). It confirmed 21 findings and rejected 2. All 21 are fixed, and each fix was checked one of three ways:
-  - the unit and engine tests above cover the parsing, cache, plan-limit, live-view and wording fixes;
-  - the reviewers' own repro tests, run against the fixed mod, pass: `/clear` during a read, the background-agent rows, two spellings of one path, and the toast on resume or reload;
-  - the CLI's flag handling and its session order were re-run on the sessions on this machine.
-- A second review checked every document and user-facing sentence claim by claim against the code and the data, with a skeptic re-checking each finding. It confirmed 26 and rejected 1. The code ones are fixed (advisor runs inside agents had been judged as agent cache lapses; live agent writes were priced at the 1-hour rate; mid-turn lapses were all called waits; a mid-turn compaction counted as a lapse; resumed copies counted their original's lapses again; ≈ and penalty pairings were inconsistent), and the wording ones are corrected. The figures in the README were recomputed afterwards.
+  模型调用本身未演练：独立 CLI 的登录已过期，登录须由本人完成。
+- 报告在本机全部 196 个会话上运行过。
+- 构建它的会话里运行的真实模组，对照其绘制内容快照检查：行、套餐读数和一个标记的冷启动。最后一次修复后：会话合计与 Claude Code 自己的费用数字相差 0.1% 以内，轮内启动的代理按引擎 `agent.spawn` 所报归在该轮下。
+- 四个视角的对抗性审查（数学与解析、模组 API、诚实与 UX、健壮与安全）。确认 21 个问题，驳回 2 个。21 个全部修复，每个修复用三种方式之一验证：
+  - 上面的单元和引擎测试覆盖了解析、缓存、套餐限额、实时视图和措辞的修复；
+  - 审查者自己的复现测试在修复后的模组上通过：读取期间 `/clear`、后台代理行、同一路径的两种拼写、以及恢复或重载时的提示；
+  - CLI 的参数处理和会话顺序在本机的会话上重新运行过。
+- 第二次审查逐条对照代码和数据，检查每份文档和每句面向用户的说法，并有怀疑者复核每个发现。确认 26 个，驳回 1 个。代码问题已修复（代理内部的顾问运行曾被判为代理缓存过期；实时代理的写入曾按 1 小时价计；轮内过期曾一律称为等待；轮内压缩曾计为过期；恢复的拷贝曾把原会话的过期再计一遍；≈ 与惩罚的配对曾不一致），措辞问题已更正。README 里的数字随后重新计算过。

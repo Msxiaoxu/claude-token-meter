@@ -67,7 +67,7 @@ const TABLE: Entry[] = [
 const BY_ID = new Map(TABLE.map(e => [e.id, e]))
 
 /** Priced as Opus 5.5 (the default model) when the model is not in the table, and flagged. */
-const FALLBACK: Entry = { id: '', label: 'unknown model (priced as Opus 5.5)', rates: card(4, 20, 0.05) }
+const FALLBACK: Entry = { id: '', label: '未知模型（按 Opus 5.5 计价）', rates: card(4, 20, 0.05) }
 
 /**
  * Reduces a model id to the family id the table is keyed by: drops a "[1m]"
@@ -81,12 +81,16 @@ export function normalizeModel(model: string): { id: string; fast: boolean } {
   m = m.replace(/^(?:us|eu|apac|jp|au|global)\./, '').replace(/^anthropic\./, '')
   m = m.replace(/@.*$/, '')
   m = m.replace(/-v\d+(?::\d+)?$/, '')
-  m = m.replace(/-\d{8}$/, '')
+  // "-fast" may follow the date suffix (claude-opus-5-5-20260101-fast), so
+  // strip it before the date and again after; "-latest" is an API alias.
   let fast = false
   if (m.endsWith('-fast')) {
     fast = true
     m = m.slice(0, -'-fast'.length)
   }
+  m = m.replace(/-\d{8}$/, '')
+  m = m.replace(/-latest$/, '')
+  m = m.replace(/-\d{8}$/, '')
   m = m.replace(/^(claude-(?:opus|sonnet|haiku)-4)-0$/, '$1')
   return { id: m, fast }
 }
@@ -131,7 +135,7 @@ export const WEB_SEARCH_USD = 0.01
 export function modelLabel(model: string): string {
   const e = findEntry(model)
   if (e) return e.label
-  return !model || model === 'mixed' ? model : `${model} (not in the price table: priced as Opus 5.5)`
+  return !model || model === 'mixed' ? (model === 'mixed' ? '多个模型' : model) : `${model}（不在价格表中：按 Opus 5.5 计价）`
 }
 
-export const PRICES_AS_OF = 'Nov 2026'
+export const PRICES_AS_OF = '2026 年 11 月'

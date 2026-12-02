@@ -10,7 +10,7 @@ const PANE = {
   component: 'Pane',
   requestId: 'usage-meter',
   props: {
-    title: 'Usage meter',
+    title: '用量计',
     isFocused: false,
     bodyColumns: 60,
     placement: 'dock',
@@ -88,12 +88,12 @@ test('a message shows on the pane with what it used, on desktop and terminal', a
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: /Rename the chat please/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^You \$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^你 \$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^Claude \$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /API-equivalent/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /API 等价费用/ })).toBeDefined()
     // The weekly window moved 0.4 points while the turn ran: shown beside the message's cost.
     expect(await ui.find({ type: 'Text', text: /^\+0\.4%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^weekly$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^每周$/ })).toBeDefined()
     // Plan limits are not repeated in the pane; the app already shows them.
     expect(await ui.find({ type: 'Text', text: /Plan limits/ })).toBeUndefined()
     const svg = await ui.find({ type: 'Svg' })
@@ -123,7 +123,7 @@ test("a bar in the chart offers a button that scrolls the pane to its message", 
   await ui.press({ key: 'jump-t1' })
   // The test kit has nothing that moves a pane, so the scroll the press asks
   // for is refused, and the meter says so rather than doing nothing.
-  expect(toasts.some(t => /^Couldn't scroll to message #1: .*ui\.scroll/.test(t))).toBe(true)
+  expect(toasts.some(t => /^无法滚动到消息 #1：.*ui\.scroll/.test(t))).toBe(true)
   await ui.unmount()
   // The press landed: the column and the row stay lit for a few seconds.
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -152,13 +152,13 @@ test('the band counts down the cache, then warns once it has lapsed', async ($, 
   await clock.advance(1_500)
 
   let ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Cache warm/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeDefined()
   await ui.unmount()
 
   // Two hours later the 1-hour cache has lapsed.
   await clock.advance(2 * 60 * 60 * 1_000)
   ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Cache expired/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /已于 .*前过期/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -179,14 +179,14 @@ test('a message sent after the cache lapsed is flagged with what re-writing cost
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /back after three hours/ })).toBeDefined()
   // One short line under the message says the cache had lapsed and what it cost...
-  expect(await ui.find({ type: 'Text', text: /Cache had lapsed, after 3h away/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /缓存已过期（离开 3小时 后）/ })).toBeDefined()
   // ...and the message's details say why, and how much was written again.
   await ui.press({ key: 'toggle-t2' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /You were away 3h/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /你离开了 3小时/ })).toBeDefined()
   // The cache could have served the previous request's 202k-token prompt; it served 30k.
-  expect(await ui.find({ type: 'Text', text: /re-wrote 172k tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /重写 172k 个 token/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -203,18 +203,18 @@ test('a turn a background task started after the cache lapsed is not blamed on y
   await $.turn.start({ text: note, turnId: 't2' })
   await runStep($ as never, 't2', 0)
   const done = (await $.turn.complete({ answer: 'reviewed', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer', usage: COLD })) as { text: string }
-  expect(done.text).toMatch(/3h after Claude's last request/)
-  expect(/away/.test(done.text)).toBe(false)
+  expect(done.text).toMatch(/Claude 上次请求 3小时 后/)
+  expect(/离开/.test(done.text)).toBe(false)
   await clock.advance(1_500)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Workflow "Review" completed/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /Cache had lapsed, 3h after Claude's last request/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /away/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /缓存已过期（Claude 上次请求 3小时 后）/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /离开/ })).toBeUndefined()
   await ui.press({ key: 'toggle-t2' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /notification woke Claude 3h after its last request/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /后台任务的通知在 Claude 上次请求 3小时 后唤醒了它/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -269,13 +269,13 @@ test('an agent still working after its message was read from the transcript is n
     // drain
   }
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 2_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/Claude \$[0-9.]+ \(1 request · /)
-  expect(/agent/.test(done.text)).toBe(false)
+  expect(done.text).toMatch(/Claude \$[0-9.]+（1 次请求 · /)
+  expect(/代理/.test(done.text)).toBe(false)
 
   // Until the next read, the pane shows the agent's step on a row of its own, never running.
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Background agents still working/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /running/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /后台代理仍在工作/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /进行中/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -307,7 +307,7 @@ test('an agent a later message resumes is counted in that message', async ($, on
   await runStep($ as never, 't2', 0)
   await agentStep('g1')
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/1 request · 1 in 1 agent/)
+  expect(done.text).toMatch(/1 次请求 · 1 次来自 1 个代理/)
 })
 
 test('a usage line is shown beneath each answer, and can be turned off', async ($, on) => {
@@ -318,9 +318,9 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/^Usage: you \$/)
+  expect(done.text).toMatch(/^用量：你 \$/)
   expect(done.text).toMatch(/Claude \$/)
-  expect(done.text).toMatch(/Weekly \+0\.2%/)
+  expect(done.text).toMatch(/每周 \+0\.2%/)
 
   await $.command.run({ command: 'usage-meter', args: 'notes-off' } as never)
   await clock.advance(1_000)
@@ -341,18 +341,18 @@ test('hiding the band says how to bring it back, and /usage-meter show does', as
   await clock.advance(1_500)
 
   let ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Cache warm/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeDefined()
   await ui.press({ key: 'usage-meter-hide' })
   await ui.unmount()
   expect(toasts.some(t => /\/usage-meter show/.test(t))).toBe(true)
 
   ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Cache warm/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeUndefined()
   await ui.unmount()
 
   await $.command.run({ command: 'usage-meter', args: 'show' } as never)
   ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Cache warm/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /缓存有效/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -424,30 +424,30 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'done', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: BIG })) as { text: string }
   // $2.70 at 0.1 points a dollar. Dividing by this chat's own $8 would make it 1.4%.
-  expect(done.text).toMatch(/· ≈0\.27% of weekly · Plan \(all your sessions[^)]*\): Weekly \+0%/)
+  expect(done.text).toMatch(/· 每周 ≈0\.27% · 套餐（全部会话[^）]*）：每周 \+0%/)
 
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     // Beside the message's cost.
     expect(await ui.find({ type: 'Text', text: /^≈0\.27%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^weekly$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^每周$/ })).toBeDefined()
     // The weekly section: this chat's spend this week ($11 stored before this
     // load, and this message's $2.70) at the rate, and the account's 45%.
-    expect(await ui.find({ type: 'Text', text: /^Weekly limit$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^每周限额$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^≈1\.4%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^this chat$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^本对话$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^45%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^resets / })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: / 重置$/ })).toBeDefined()
     // No longer beside the dollar total, which spans every week the chat ran.
-    expect(await ui.find({ type: 'Text', text: /^of weekly$/ })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /^每周 ≈/ })).toBeUndefined()
     // The bar splits by chat, listed in its order: this chat, each other chat
     // here ($11 this week, ≈1.1%), and what none of them accounts for (45% less
     // the five chats' ≈5.8%).
-    expect(await ui.find({ type: 'Text', text: /^This chat$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^本对话$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^Fix the parser tests$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^Write the release notes$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^≈1\.1%$/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^Unknown$/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^≈39%$/ })).toBeDefined()
     // A color each: this chat orange, the other four one apiece, Unknown gray.
     const drawn = async (key: string) => JSON.stringify((await ui.find({ key }))?.children ?? [])
@@ -468,8 +468,8 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   await ui.press({ key: 'usage-meter-about' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /1% of your weekly limit ≈ \$10\.0 of use here, from 4 points over \$40\.0 spent by 5 chats on this computer/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /claude\.ai, the phone, another computer/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /每周限额的 1% ≈ 这里 \$10\.0 的用量，来自 .* 以来 5 个对话 花费 \$40\.0 所测得的 4 个点/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /claude\.ai、手机、另一台电脑/ })).toBeDefined()
   await ui.unmount()
 
   // Within 30 s this chat's entry is written again: what it had stored (55
@@ -484,7 +484,7 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [{ ...AT_45[0]!, resetsAt: '2026-11-20T12:00:03.400Z' }], changed: ['rateLimits'] } as never)
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^Fix the parser tests$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Unknown$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -498,25 +498,24 @@ test('until the weekly window has stepped up a few points, a row shows the measu
   await $.turn.start({ text: 'Rewrite the parser', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'done', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: BIG })) as { text: string }
-  expect(/of weekly/.test(done.text)).toBe(false)
+  expect(/每周 ≈/.test(done.text)).toBe(false)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // The reading didn't move while the message ran: under one step, and no estimate.
   expect(await ui.find({ type: 'Text', text: /^<1%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /^of weekly$/ })).toBeUndefined()
-  // The weekly section says what it has, and that it is rough.
-  expect(await ui.find({ type: 'Text', text: /^while this chat worked$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Rough until the estimate is ready/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^this chat$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^每周 ≈/ })).toBeUndefined()
+  // The weekly section says what it has, and that it is rough: it makes no claim of this chat's slice.
+  expect(await ui.find({ type: 'Text', text: /^本对话工作期间$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^估算就绪前为粗略值/ })).toBeDefined()
   // Without a rate, the chats here are listed by what they spent this week ($0.25 a minute for 35 minutes each).
-  expect(await ui.find({ type: 'Text', text: /^This week by chat, in API-equivalent dollars:$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^本周按对话的 API 等价美元：$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^\$8\.75$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Unknown$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeUndefined()
   await ui.press({ key: 'usage-meter-about' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /3 points have been measured between closely timed steps while chats here were working \(2 so far\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /一旦在对话工作期间、时间相近的档变之间测到 3 个点（目前 2 个）/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -528,7 +527,7 @@ test('a notice the app writes into the chat is labelled as one, not shown as typ
   await runStep($ as never, 't1', 0)
   await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^Sessions Claude started reported back$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Claude 启动的会话有了回音$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /side-sessions-event/ })).toBeUndefined()
   await ui.unmount()
 })
@@ -556,16 +555,16 @@ test('after a reset inside the week, the split counts from the reset and shows w
   // The 20% read when the reset was first seen is a part of its own; since then this chat's
   // $2.70 is ≈0.27% and the other chat's $5 ≈0.50% (the rate the climb before the reset gave
   // still holds), and the rest of the 21% is unknown.
-  expect(await ui.find({ type: 'Text', text: /^Used before / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: / 前已用$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^20%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^21%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈0\.27%$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Write the release notes$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈0\.50%$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Unknown$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈0\.23%$/ })).toBeDefined()
   // The chats that spent nothing since the reset get none of their earlier use put on them.
-  expect(await ui.find({ type: 'Text', text: /^Another chat/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^另一对话/ })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -613,19 +612,19 @@ test('/usage-meter demo fills the pane with sample data, says so, and goes back'
   on('command.register', () => ({ value: { command: 'usage-meter' } }))
   await $.command.run({ command: 'usage-meter', args: 'demo' } as never)
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^Sample data$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Why did that one cost so much\?$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^示例数据$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^为什么那条这么贵？$/ })).toBeDefined()
   // The weekly split, calibrated: this chat's $248 at 0.1 points a dollar, three
   // other chats by name, and what none of them accounts for of the 62% used.
   expect(await ui.find({ type: 'Text', text: /^≈25%$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Fix the flaky parser test$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^Unknown$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^修好不稳定的解析器测试$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^未知$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^≈13%$/ })).toBeDefined()
   await ui.unmount()
   await $.command.run({ command: 'usage-meter', args: 'demo' } as never)
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^Sample data$/ })).toBeUndefined()
-  expect(await ui.find({ type: 'Text', text: /Waiting for the first message/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^示例数据$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /等待本会话的第一条消息/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -633,6 +632,6 @@ test('an empty session draws a waiting note', async ($, on) => {
   mock.clock(on, { now: 1_000 })
   engine(on, [WARM], [[]])
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /Waiting for the first message/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /等待本会话的第一条消息/ })).toBeDefined()
   await ui.unmount()
 })

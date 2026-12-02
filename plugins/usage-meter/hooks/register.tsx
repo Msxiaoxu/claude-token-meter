@@ -48,10 +48,10 @@ import {
 } from '../lib/chart.ts'
 import { modelLabel, priceFor } from '../lib/pricing.ts'
 import { agentIdFromPath, appEventOf, cleanPrompt, createTranscriptParser, forEachLine, runIdFromPath } from '../lib/transcript.ts'
-import type { LimitReading, Ttl } from '../lib/usage.ts'
+import type { LimitDelta, LimitReading, Ttl } from '../lib/usage.ts'
 import { bar, estimateNext, fmtDuration, fmtPoints, fmtTokens, fmtUsd, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
 import { demoPane } from '../lib/demo.ts'
-import { buildTranscriptView, chatSpend, isCovered, reqOfLastMain, withLive } from '../lib/view.ts'
+import { buildTranscriptView, chatSpend, isCovered, liveHeld, reqOfLastMain, withLive } from '../lib/view.ts'
 import type { ChatLedger, SeenRun, SpendSeries } from '../lib/weekly.ts'
 import {
   calibrate,
@@ -73,7 +73,7 @@ import {
 } from '../lib/weekly.ts'
 
 const PANE = 'usage-meter'
-const TITLE = 'Usage meter'
+const TITLE = '用量计'
 /** $.fs.read takes files up to 4 MiB. */
 const READ_LIMIT = 4_000_000
 /** Past this much transcript text the Node helper does the reading. */
@@ -85,7 +85,7 @@ const SNAPSHOT_PATH: string = ''
 /** The pane's notes toggle, kept with the expanded rows. */
 const ABOUT = 'usage-meter-about'
 /** Said whenever the band is hidden, so it can be found again. */
-const HIDE_HINT = 'Usage band hidden. Type /usage-meter show (or /usage-meter) to bring it back.'
+const HIDE_HINT = '用量条已隐藏。输入 /usage-meter show（或 /usage-meter）可重新显示。'
 /** A faint wash for a lit column or row, readable on light and dark surfaces. */
 const LIT = 'rgba(137,135,129,0.16)'
 /** How long a message jumped to from the chart stays lit. */
@@ -157,10 +157,24 @@ function readings(list: readonly LimitReading[]): LimitReadingState[] {
   return list.map(x => (x.resetsAt ? { kind: x.kind, percentUsed: x.percentUsed, resetsAt: x.resetsAt } : { kind: x.kind, percentUsed: x.percentUsed }))
 }
 
+/** The rate fields a live usage object may carry besides its four token counts. */
+function liveRateFields(u: unknown): Pick<LiveReq, 'fast' | 'geo' | 'webSearches'> {
+  const o = u && typeof u === 'object' ? (u as Record<string, unknown>) : undefined
+  const out: Pick<LiveReq, 'fast' | 'geo' | 'webSearches'> = {}
+  if (o?.speed === 'fast') out.fast = true
+  const geo = o?.inference_geo
+  if (typeof geo === 'string' && geo && geo !== 'global') out.geo = geo
+  const stu = o?.server_tool_use
+  if (stu && typeof stu === 'object') {
+    const ws = (stu as Record<string, unknown>).web_search_requests
+    if (typeof ws === 'number' && ws > 0) out.webSearches = ws
+  }
+  return out
+}
+
 function clock(ms: number): string {
   const d = new Date(ms)
-  const h = d.getHours()
-  return `${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 function clockSeconds(ms: number): string {
@@ -199,35 +213,35 @@ function originClass(origin: string): 'person' | 'machine' | 'other' {
 function originLabel(origin: string): string {
   switch (origin) {
     case 'task-notification':
-      return 'Background task: '
+      return '后台任务：'
     case 'queued':
-      return 'Sent while Claude worked: '
+      return 'Claude 工作时发送：'
     case 'continue':
-      return 'Continued: '
+      return '继续：'
     case 'peer':
     case 'peer-send-message':
-      return 'Another session: '
+      return '另一会话：'
     case 'scheduled-trigger':
-      return 'Scheduled task: '
+      return '定时任务：'
     default:
       return ''
   }
 }
 
-/** Who woke Claude, for a sentence: "you", "the background task's notification", ... */
+/** Who woke Claude, for a sentence: "你", "后台任务的通知", ... */
 function wakerWords(origin: string): string {
   switch (origin) {
     case 'task-notification':
-      return "the background task's notification"
+      return '后台任务的通知'
     case 'peer':
     case 'peer-send-message':
-      return "another session's message"
+      return '另一会话的消息'
     case 'scheduled-trigger':
-      return 'the scheduled task'
+      return '定时任务'
     case 'app-event':
-      return "the app's notice"
+      return '应用的通知'
     default:
-      return 'this turn'
+      return '本轮'
   }
 }
 
@@ -237,7 +251,7 @@ function ttlFallback(measure: MeasureState | null): Ttl {
 }
 
 function ttlWords(ttl: Ttl): string {
-  return ttl === '1h' ? '1-hour' : '5-minute'
+  return ttl === '1h' ? '1 小时' : '5 分钟'
 }
 
 function openLive(s: LiveState, ex: LiveExchange): LiveState {
@@ -270,7 +284,7 @@ function addLive(s: LiveState, req: LiveReq, runningTurn: string | undefined, st
       exchanges.push({
         id,
         at: req.at,
-        prompt: req.kind === 'main' ? '(a turn that was running when the meter loaded)' : 'Background agents still working',
+        prompt: req.kind === 'main' ? '（用量计加载时已在运行的一轮）' : '后台代理仍在工作',
         origin: req.kind === 'main' ? 'continue' : 'background',
         open: false,
         partial: true,
@@ -315,27 +329,27 @@ function closeLive(s: LiveState, turnId: string, at: number): LiveState {
 function youWords(r: MeterRow): string {
   switch (r.cache) {
     case 'warm':
-      return `read ${fmtTokens(r.youRead)} from cache`
+      return `从缓存读取 ${fmtTokens(r.youRead)}`
     case 'cold':
-      return `cache had lapsed: re-wrote ${fmtTokens(r.rewritten)}`
+      return `缓存已过期：重写 ${fmtTokens(r.rewritten)}`
     case 'partial':
-      return `cache partly lapsed: re-wrote ${fmtTokens(r.rewritten)}`
+      return `缓存部分过期：重写 ${fmtTokens(r.rewritten)}`
     case 'reset':
       return r.reason === 'compaction'
-        ? `context rebuilt after compaction: wrote ${fmtTokens(r.youWrite)}`
-        : `a shorter conversation was sent (a rewind or cleared tool results): wrote ${fmtTokens(r.youWrite)}`
+        ? `压缩后重建上下文：写入 ${fmtTokens(r.youWrite)}`
+        : `发送了更短的对话（回退或清除了工具结果）：写入 ${fmtTokens(r.youWrite)}`
     case 'first':
-      return `first message: wrote ${fmtTokens(r.youWrite)} to cache`
+      return `首条消息：写入缓存 ${fmtTokens(r.youWrite)}`
     default:
-      return r.youRead || r.youWrite ? `read ${fmtTokens(r.youRead)} · wrote ${fmtTokens(r.youWrite)}` : 'no request yet'
+      return r.youRead || r.youWrite ? `读取 ${fmtTokens(r.youRead)} · 写入 ${fmtTokens(r.youWrite)}` : '尚无请求'
   }
 }
 
 function claudeWords(r: MeterRow): string {
-  const parts = [`${r.mainReqs} request${r.mainReqs === 1 ? '' : 's'}`]
-  if (r.agentReqs) parts.push(`${r.agentReqs} in ${r.agents || 1} agent${r.agents === 1 ? '' : 's'}`)
-  if (r.advisorReqs) parts.push(`advisor ×${r.advisorReqs}`)
-  parts.push(`${r.estimated ? '≈' : ''}${fmtTokens(r.out)} written`)
+  const parts = [`${r.mainReqs} 次请求`]
+  if (r.agentReqs) parts.push(`${r.agentReqs} 次来自 ${r.agents || 1} 个代理`)
+  if (r.advisorReqs) parts.push(`顾问 ×${r.advisorReqs}`)
+  parts.push(`写出 ${r.estimated ? '≈' : ''}${fmtTokens(r.out)}`)
   return parts.join(' · ')
 }
 
@@ -344,53 +358,53 @@ function coldWords(r: MeterRow, ttl: Ttl): string | undefined {
   if (r.cache !== 'cold' && r.cache !== 'partial') return undefined
   if (!r.rewritten) return undefined
   const penalty = r.penalty - r.midTurn.reduce((s, m) => s + m.penalty, 0) - r.agentCold.penalty
-  const tail = `re-wrote ${fmtTokens(r.rewritten)} tokens, +${fmtUsd(penalty)} over a warm cache`
-  if (r.reason === 'model-switch') return `▲ The model changed, and each model has its own cache: ${tail}`
-  if (r.reason !== 'idle') return `▲ The cache missed: something early in the conversation changed (a tool, plugin or setting change, or a Claude Code update): ${tail}`
+  const tail = `重写 ${fmtTokens(r.rewritten)} 个 token，比热缓存多 +${fmtUsd(penalty)}`
+  if (r.reason === 'model-switch') return `▲ 模型切换了，每个模型有各自的缓存：${tail}`
+  if (r.reason !== 'idle') return `▲ 缓存未命中：对话前部有改动（工具、插件或设置变更，或 Claude Code 更新）：${tail}`
   const gap = fmtDuration(r.idleMs ?? 0)
   switch (originClass(r.origin)) {
     case 'person':
-      return `▲ You were away ${gap}, past the ${ttlWords(ttl)} cache: your message ${tail}`
+      return `▲ 你离开了 ${gap}，超过了${ttlWords(ttl)}缓存：你的消息${tail}`
     case 'machine':
-      return `▲ ${wakerWords(r.origin).replace(/^./, c => c.toUpperCase())} woke Claude ${gap} after its last request, past the ${ttlWords(ttl)} cache: it ${tail}`
+      return `▲ ${wakerWords(r.origin)}在 Claude 上次请求 ${gap} 后唤醒了它，超过了${ttlWords(ttl)}缓存：${tail}`
     default:
-      return `▲ This turn started ${gap} after Claude's last request, past the ${ttlWords(ttl)} cache: it ${tail}`
+      return `▲ 本轮在 Claude 上次请求 ${gap} 后开始，超过了${ttlWords(ttl)}缓存：${tail}`
   }
 }
 
 /** A row's plan-limit change, labelled with what it covers. */
 function limitWords(r: MeterRow): string | undefined {
   if (!r.limits || !r.limits.length) return undefined
-  const since = r.limitsSince === undefined ? '' : r.limitsSince > 0 ? ` since ${clock(r.limitsSince)}` : ' since the last reading'
+  const since = r.limitsSince === undefined ? '' : r.limitsSince > 0 ? `，自 ${clock(r.limitsSince)}` : '，自上次读数'
   // A drop of RESET_DROP points or more is a reset inside the week (a Fable reset, say), also in
   // a change an older meter stored as a plain negative one.
   const each = r.limits.map(l =>
-    l.didReset || l.delta <= -RESET_DROP ? `${l.label} reset, now ${l.now ?? Math.max(0, l.delta)}%` : `${l.label} ${fmtPoints(l.delta)}`,
+    l.didReset || l.delta <= -RESET_DROP ? `${l.label} 重置，现为 ${l.now ?? Math.max(0, l.delta)}%` : `${l.label} ${fmtPoints(l.delta)}`,
   )
-  return `Plan (all your sessions${since}): ${each.join(' · ')}`
+  return `套餐（全部会话${since}）：${each.join(' · ')}`
 }
 
-/** A message's estimated share of the weekly limit, "≈0.12% of weekly", once the calibration is ready. */
+/** A message's estimated share of the weekly limit, "≈0.12%", once the calibration is ready. */
 function shareWords(r: MeterRow, calib: WeeklyState | null): string | undefined {
   const share = estimatedShare(r.total, calib)
-  return share === undefined ? undefined : `${fmtEstimate(share)} of weekly`
+  return share === undefined ? undefined : `每周 ${fmtEstimate(share)}`
 }
 
 /** A time, with its weekday when it was not today. */
 function dayClock(ms: number, now: number): string {
   const d = new Date(ms)
   if (d.toDateString() === new Date(now).toDateString()) return clock(ms)
-  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${clock(ms)}`
+  return `${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()]} ${clock(ms)}`
 }
 
 /** The notes on the weekly share: what the estimate is based on, or, until it is ready, what the figure is and how far the calibration has got. */
 function weeklyNote(w: WeeklyState | null, now: number): string {
   if (w && w.ready) {
-    const chats = `${w.chats} chat${w.chats === 1 ? '' : 's'}`
-    return `The weekly share (≈) is an estimate: the message's dollars times the rate your weekly limit moved at while your chats here spent. 1% of your weekly limit ≈ ${fmtUsd(1 / w.pointsPerUsd)} of use here, from ${w.points} points over ${fmtUsd(w.usd)} spent by ${chats} on this computer since ${dayClock(w.from ?? w.at, now)}.`
+    const chats = `${w.chats} 个对话`
+    return `每周占比（≈）是估算：消息的美元数乘以你的每周限额在这台电脑上的对话花费时的变化率。每周限额的 1% ≈ 这里 ${fmtUsd(1 / w.pointsPerUsd)} 的用量，来自 ${dayClock(w.from ?? w.at, now)} 以来 ${chats} 花费 ${fmtUsd(w.usd)} 所测得的 ${w.points} 个点。`
   }
-  const sofar = !w || !w.points ? '' : w.points < w.minPoints ? ` (${w.points} so far)` : ` (${w.points} so far, not yet timed closely enough)`
-  return `The weekly share is the change in Claude Code's own weekly-limit reading while the message ran. It covers your whole account, so other chats running at the same time count too, and the reading moves in whole steps, so a small message shows as less than one. Once ${MIN_POINTS} points have been measured between closely timed steps while chats here were working${sofar}, each message gets an estimate instead, marked ≈.`
+  const sofar = !w || !w.points ? '' : w.points < w.minPoints ? `（目前 ${w.points} 个）` : `（目前 ${w.points} 个，时间还不够接近）`
+  return `每周占比是消息运行期间 Claude Code 自己的每周限额读数的变化。它覆盖整个账户，所以同时运行的其他对话也计入，且读数以整档变化，小消息会显示为不足一档。一旦在对话工作期间、时间相近的档变之间测到 ${MIN_POINTS} 个点${sofar}，每条消息就改用估算，标记为 ≈。`
 }
 
 const WEEK_MS = 7 * 24 * 3_600_000
@@ -426,6 +440,9 @@ function resetIn(reset: { at: number; pct: number } | undefined, wk: WeekWindow,
   return reset && reset.at > wk.start && reset.at <= now ? reset : undefined
 }
 
+/** The weekly window's label; logs stored before the Chinese UI kept 'Weekly'. */
+const isWeekly = (l: LimitDelta): boolean => l.label === '每周' || l.label === 'Weekly'
+
 /**
  * What the weekly reading moved by while this chat's messages since `start`
  * ran: account-wide, in whole steps. Undefined when none of them was measured.
@@ -434,7 +451,7 @@ function measuredWeek(rows: readonly MeterRow[], start: number): number | undefi
   let sum: number | undefined
   for (const r of rows) {
     if (r.at < start) continue
-    const w = r.limits?.find(l => l.label === 'Weekly')
+    const w = r.limits?.find(isWeekly)
     if (!w || w.didReset) continue
     sum = (sum ?? 0) + Math.max(0, w.delta)
   }
@@ -448,7 +465,7 @@ function fmtPct(p: number): string {
 
 /** The one line shown beneath Claude's answer for the message that just finished. */
 function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
-  const parts = [`Usage: you ${fmtUsd(r.you)} (${youWords(r)})`, `Claude ${r.estimated ? '≈' : ''}${fmtUsd(r.claude)} (${claudeWords(r)})`]
+  const parts = [`用量：你 ${fmtUsd(r.you)}（${youWords(r)}）`, `Claude ${r.estimated ? '≈' : ''}${fmtUsd(r.claude)}（${claudeWords(r)}）`]
   const share = shareWords(r, calib)
   if (share) parts.push(share)
   const plan = limitWords(r)
@@ -460,15 +477,15 @@ function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
     const why =
       r.reason === 'idle'
         ? originClass(r.origin) === 'person'
-          ? `after ${fmtDuration(r.idleMs ?? 0)} away, past the ${ttlWords(ttl)} cache`
-          : `${fmtDuration(r.idleMs ?? 0)} after Claude's last request, past the ${ttlWords(ttl)} cache`
+          ? `离开 ${fmtDuration(r.idleMs ?? 0)} 后，超过${ttlWords(ttl)}缓存`
+          : `Claude 上次请求 ${fmtDuration(r.idleMs ?? 0)} 后，超过${ttlWords(ttl)}缓存`
         : r.reason === 'model-switch'
-          ? 'the model changed'
-          : 'the cache missed'
-    parts.push(`▲ ${why}: +${fmtUsd(first)}`)
+          ? '模型已切换'
+          : '缓存未命中'
+    parts.push(`▲ ${why}：+${fmtUsd(first)}`)
   }
-  if (mid > 0.005) parts.push(`▲ mid-turn: +${fmtUsd(mid)}`)
-  if (r.agentCold.penalty > 0.005) parts.push(`△ agents' caches: +${fmtUsd(r.agentCold.penalty)}`)
+  if (mid > 0.005) parts.push(`▲ 轮内等待：+${fmtUsd(mid)}`)
+  if (r.agentCold.penalty > 0.005) parts.push(`△ 代理缓存：+${fmtUsd(r.agentCold.penalty)}`)
   return parts.join(' · ')
 }
 
@@ -482,7 +499,7 @@ function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
 function weeklyShare(r: MeterRow, calib: WeeklyState | null): string | undefined {
   const est = estimatedShare(r.total, calib)
   if (est !== undefined) return fmtEstimate(est)
-  const w = r.limits?.find(l => l.label === 'Weekly')
+  const w = r.limits?.find(isWeekly)
   if (!w || w.didReset || w.delta <= -RESET_DROP) return undefined
   if (w.delta > 0) return fmtPoints(w.delta)
   return Number.isInteger(w.now ?? 0) ? '<1%' : '<0.1%'
@@ -492,46 +509,62 @@ function weeklyShare(r: MeterRow, calib: WeeklyState | null): string | undefined
 function lapseWords(r: MeterRow): { text: string; warn: boolean } | undefined {
   if (r.penalty <= 0.005) return undefined
   const conversation = r.penalty - r.agentCold.penalty
-  if (conversation <= 0.005) return { text: `△ Agent caches lapsed: +${fmtUsd(r.agentCold.penalty)}`, warn: false }
+  if (conversation <= 0.005) return { text: `△ 代理缓存过期：+${fmtUsd(r.agentCold.penalty)}`, warn: false }
   const first = r.cache === 'cold' || r.cache === 'partial'
   const why = !first
-    ? 'mid-turn'
+    ? '轮内等待'
     : r.reason === 'idle'
       ? originClass(r.origin) === 'person'
-        ? `after ${fmtDuration(r.idleMs ?? 0)} away`
-        : `${fmtDuration(r.idleMs ?? 0)} after Claude's last request`
+        ? `离开 ${fmtDuration(r.idleMs ?? 0)} 后`
+        : `Claude 上次请求 ${fmtDuration(r.idleMs ?? 0)} 后`
       : r.reason === 'model-switch'
-        ? 'the model changed'
-        : 'the cache missed'
-  return { text: `▲ Cache had lapsed, ${why}: +${fmtUsd(r.penalty)}`, warn: true }
+        ? '模型已切换'
+        : '缓存未命中'
+  return { text: `▲ 缓存已过期（${why}）：+${fmtUsd(r.penalty)}`, warn: true }
 }
 
 /** A later main-thread request of a row that found the cache lapsed, worded by why. */
 function midTurnWords(m: MeterRow['midTurn'][number]): string {
-  const tail = `re-wrote ${fmtTokens(m.rewritten)} tokens, +${fmtUsd(m.penalty)}`
+  const tail = `重写 ${fmtTokens(m.rewritten)} 个 token，+${fmtUsd(m.penalty)}`
   switch (m.reason) {
     case 'idle':
-      return `▲ Mid-turn wait of ${fmtDuration(m.idleMs)} (a question or permission prompt, or a long tool): ${tail}`
+      return `▲ 轮内等待 ${fmtDuration(m.idleMs)}（一个问题或权限提示，或一个长工具）：${tail}`
     case 'model-switch':
-      return `▲ Mid-turn, the model changed (each model has its own cache): ${tail}`
+      return `▲ 轮内模型切换了（每个模型有各自的缓存）：${tail}`
     case undefined:
-      return `▲ Mid-turn, the cache had lapsed: ${tail}`
+      return `▲ 轮内缓存已过期：${tail}`
     default:
-      return `▲ Mid-turn, the cache missed ${fmtDuration(m.idleMs)} after the previous request (something early in the conversation changed): ${tail}`
+      return `▲ 轮内缓存未命中，在上次请求 ${fmtDuration(m.idleMs)} 后（对话前部有改动）：${tail}`
+  }
+}
+
+/** A request kind in words (the transcript's own kinds are English). */
+function kindWords(kind: string): string {
+  switch (kind) {
+    case 'main':
+      return '主线程'
+    case 'agent':
+      return '代理'
+    case 'compact':
+      return '压缩'
+    case 'side':
+      return '被拒绝的尝试'
+    default:
+      return kind
   }
 }
 
 function detailWords(q: MeterReq): string {
   if (q.count && q.count > 1) {
-    return `${q.agent ?? q.kind} · ${q.count} requests · ${q.model ? `${modelLabel(q.model)} · ` : ''}read ${fmtTokens(q.read)} · wrote ${fmtTokens(q.write)}${uncachedWords(q)} · out ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
+    return `${q.agent ?? kindWords(q.kind)} · ${q.count} 次请求 · ${q.model ? `${modelLabel(q.model)} · ` : ''}读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
   }
-  const who = q.kind === 'agent' ? `agent ${q.agent ?? ''}`.trim() : q.kind === 'side' ? 'declined attempt' : q.kind
-  return `${clockSeconds(q.at)} ${who} · ${modelLabel(q.model)} · read ${fmtTokens(q.read)} · wrote ${fmtTokens(q.write)}${uncachedWords(q)} · out ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
+  const who = q.kind === 'agent' ? (q.agent ? `代理 ${q.agent}` : '代理') : kindWords(q.kind)
+  return `${clockSeconds(q.at)} ${who} · ${modelLabel(q.model)} · 读 ${fmtTokens(q.read)} · 写 ${fmtTokens(q.write)}${uncachedWords(q)} · 输出 ${fmtTokens(q.out)} · ${fmtUsd(q.usd)}`
 }
 
 /** Input sent without the cache, when it is worth a mention (an advisor run reads the whole conversation so). */
 function uncachedWords(q: MeterReq): string {
-  return q.uncached && q.uncached >= 1_000 ? ` · uncached ${fmtTokens(q.uncached)}` : ''
+  return q.uncached && q.uncached >= 1_000 ? ` · 未缓存 ${fmtTokens(q.uncached)}` : ''
 }
 
 // ---------------------------------------------------------------- building the view
@@ -728,7 +761,9 @@ async function refresh($: EngineInterface): Promise<void> {
           // in it too, filed under the exchange that launched them.
           const mark = loaded.lastMain?.at ?? -Infinity
           await update($, LIVE, s => {
-            const exchanges = s.exchanges.filter(x => x.open || (!x.partial && !isCovered(x, mark)))
+            // Keep a running turn, an exchange the transcript doesn't hold yet,
+            // and one it holds only in part (its newer requests still count).
+            const exchanges = s.exchanges.filter(x => (x.open ? true : x.partial ? false : !isCovered(x, mark) || !liveHeld(x, loaded)))
             const ids = new Set(exchanges.map(x => x.id))
             // An agent whose message the transcript now holds stays out of later messages.
             const agentHome: Record<string, string> = {}
@@ -768,9 +803,9 @@ async function toastIfCold($: EngineInterface): Promise<void> {
   if (usd < 0.25 || !isColdRow(last)) return
   toasted = last.id
   const tokens = last.rewritten + last.midTurn.reduce((s, m) => s + m.rewritten, 0)
-  const who = originClass(last.origin) === 'person' ? 'that message' : wakerWords(last.origin).replace(/^this turn$/, 'that turn')
-  const byTime = (last.cache === 'cold' && last.reason === 'idle') || last.midTurn.some(m => m.reason === 'idle')
-  $.ui.toast(`${byTime ? 'Cache had lapsed' : 'Cache missed'}: ${who} re-wrote ${fmtTokens(tokens)} tokens of conversation (+${fmtUsd(usd)} over a warm cache).`, { timeoutMs: 8_000 })
+  const who = originClass(last.origin) === 'person' ? '那条消息' : wakerWords(last.origin).replace(/^本轮$/, '那一轮')
+  const byTime = ((last.cache === 'cold' || last.cache === 'partial') && last.reason === 'idle') || last.midTurn.some(m => m.reason === 'idle')
+  $.ui.toast(`${byTime ? '缓存已过期' : '缓存未命中'}：${who}重写了 ${fmtTokens(tokens)} 个 token 的对话（比热缓存多 +${fmtUsd(usd)}）。`, { timeoutMs: 8_000 })
 }
 
 /** Opens the pane beside the chat once a surface that docks panes is attached (not on a terminal: there it opens on /usage-meter). */
@@ -797,11 +832,17 @@ async function notePath($: EngineInterface, path: string | undefined, sessionId:
   }
   if (had) {
     // Another session (a /clear, a resume): start over at once, and drop any read
-    // of the old one still running.
+    // of the old one still running. The weekly ledger is per chat: the new session
+    // key starts from what it stores itself, not from the old chat's readings.
     sessionGen += 1
     base = null
     basePath = undefined
     seenTurnAt = undefined
+    turn = undefined
+    ownSeen = []
+    ownLoadedKey = undefined
+    ownStoredSpend = []
+    ownTitle = undefined
     await update($, LIVE, () => ({ exchanges: [], agentHome: {}, extras: [] }))
     await update($, LIMIT_LOG, () => [])
   }
@@ -986,7 +1027,7 @@ export const register: Register = on => {
     try {
       await $.command.register({
         name: 'usage-meter',
-        description: 'Show how much usage each message used (opens a pane beside the chat)',
+        description: '查看每条消息用了多少用量（在对话旁打开面板）',
         argumentHint: '[show | hide | notes-off | notes-on | demo]',
       })
     } catch {
@@ -1077,7 +1118,7 @@ export const register: Register = on => {
       // The app's notices come in as typed text, whatever the engine stamped.
       const origin = appEventOf(text) ? 'app-event' : pendingOrigin && at - pendingOrigin.at < 30_000 ? pendingOrigin.kind : originOfText(text)
       pendingOrigin = undefined
-      await update($, LIVE, s => openLive(s, { id: e.turnId, at, prompt: preview(cleanPrompt(text) || '(continued)', 200), origin, open: true, reqs: [] }))
+      await update($, LIVE, s => openLive(s, { id: e.turnId, at, prompt: preview(cleanPrompt(text) || '（继续）', 200), origin, open: true, reqs: [] }))
       await scheduleRebuild($)
     } catch {
       // the meter never breaks a turn
@@ -1104,6 +1145,7 @@ export const register: Register = on => {
           write: u.cache_creation_input_tokens,
           kind: e.agentId ? 'agent' : 'main',
         }
+        Object.assign(req, liveRateFields(u))
         if (e.agentId) req.agentId = e.agentId
         dbg($, `step ${req.key}${e.agentId ? ` agent ${e.agentId}` : ''}: ${u.model} in ${u.input_tokens} read ${u.cache_read_input_tokens} write ${u.cache_creation_input_tokens} out ${u.output_tokens}`)
         await update($, LIVE, s => addLive(s, req, turn?.id, e.turnId))
@@ -1234,6 +1276,7 @@ export const register: Register = on => {
             write: u.cache_creation_input_tokens,
             kind: 'compact',
           }
+          Object.assign(req, liveRateFields(u))
           await update($, LIVE, s => ({ ...s, extras: [...(s.extras ?? []), req].slice(-100) }))
         }
         // The main conversation's compaction installs a summary: the next message
@@ -1260,23 +1303,23 @@ export const register: Register = on => {
         return turnOn ? { ...rest, demo: true } : rest
       })
       await $.ui.open({ id: PANE, title: TITLE })
-      return { text: turnOn ? 'The pane shows sample data. Type /usage-meter demo again to see this chat.' : "The pane shows this chat's usage again." }
+      return { text: turnOn ? '面板显示示例数据。再次输入 /usage-meter demo 回到本对话。' : '面板已切回本对话的用量。' }
     }
     if (arg === 'notes-off' || arg === 'notes-on') {
       await update($, UI, u => ({ ...u, notesHidden: arg === 'notes-off' }))
-      return { text: arg === 'notes-off' ? 'Usage lines under replies turned off.' : 'Usage lines under replies turned on.' }
+      return { text: arg === 'notes-off' ? '回复下方的用量行已关闭。' : '回复下方的用量行已开启。' }
     }
     if (arg === 'hide' || arg === 'hide-band') {
       await update($, UI, u => ({ ...u, bandHidden: true }))
       return { text: HIDE_HINT }
     }
     await update($, UI, u => ({ ...u, bandHidden: false }))
-    if (arg === 'show' || arg === 'show-band') return { text: 'Usage band shown above the prompt.' }
+    if (arg === 'show' || arg === 'show-band') return { text: '用量条已显示在输入框上方。' }
     await $.ui.open({ id: PANE, title: TITLE })
     $.clock.after(50, () => {
       void refresh($)
     })
-    return { text: 'Usage meter opened.' }
+    return { text: '用量计已打开。' }
   })
 
   // ---------------------------------------------------------------- the pane
@@ -1301,8 +1344,8 @@ export const register: Register = on => {
     if (!view || !view.rows.length) {
       return (
         <Box flexDirection="column" gap="xs">
-          <Text weight="semibold">Usage per message</Text>
-          <Text dimColor>Waiting for the first message of this session. Each message you send shows up here with what it used.</Text>
+          <Text weight="semibold">每条消息的用量</Text>
+          <Text dimColor>等待本会话的第一条消息。你发送的每条消息都会连同它的用量显示在这里。</Text>
         </Box>
       )
     }
@@ -1335,10 +1378,10 @@ export const register: Register = on => {
       <Box key="session" flexDirection="column" gap="xs">
         <Box flexDirection="row" justifyContent="space-between" alignItems="center">
           <Text size="caption" weight="medium" dimColor>
-            This chat
+            本对话
           </Text>
           <Text size="caption" dimColor>
-            {t.messages} message{t.messages === 1 ? '' : 's'} · {fmtTokens(t.tokens)} tokens
+            {t.messages} 条消息 · {fmtTokens(t.tokens)} tokens
           </Text>
         </Box>
         <Box flexDirection="row" alignItems="flex-end" gap="sm">
@@ -1346,13 +1389,13 @@ export const register: Register = on => {
             {approx}
             {fmtUsd(t.usd)}
           </Text>
-          <Text dimColor>API-equivalent</Text>
+          <Text dimColor>API 等价费用</Text>
         </Box>
-        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`Your messages ${fmtUsd(t.you)}, Claude's replies ${fmtUsd(t.claude)}`} height={8} /> : null}
+        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`你的消息 ${fmtUsd(t.you)}，Claude 的回复 ${fmtUsd(t.claude)}`} height={8} /> : null}
         <Box flexDirection="row" justifyContent="space-between">
           <Box flexDirection="row" gap="xs">
             <Text color={YOU_COLOR}>■</Text>
-            <Text tabular>You {fmtUsd(t.you)}</Text>
+            <Text tabular>你 {fmtUsd(t.you)}</Text>
           </Box>
           <Box flexDirection="row" gap="xs">
             <Text color={CLAUDE_COLOR}>■</Text>
@@ -1362,7 +1405,7 @@ export const register: Register = on => {
             </Text>
           </Box>
         </Box>
-        {t.penalty > 0.005 ? <Text color="warning">▲ {fmtUsd(t.penalty)} lost to lapsed caches</Text> : null}
+        {t.penalty > 0.005 ? <Text color="warning">▲ 过期缓存损失 {fmtUsd(t.penalty)}</Text> : null}
       </Box>
     )
 
@@ -1386,10 +1429,11 @@ export const register: Register = on => {
       // Until then, the account-wide change measured around this chat's messages: never drawn as its slice.
       const measured = share === undefined ? measuredWeek(view.rows, since) : undefined
       // The other chats here, as the last calibration read their ledgers, for this same week and
-      // from the same reset (read from another reading, a start can differ by seconds).
+      // from the same reset (readings keep whole seconds; a window or reset seen a minute apart
+      // is the same one, but an hour would pair the week's start with a reset inside it).
       const ownKey = demo ? demo.ownKey : await ledgerKey($)
       const sameWeek =
-        !!calib?.week && Math.abs(calib.week.start - wk.start) <= 3_600_000 && Math.abs((calib.week.since ?? calib.week.start) - since) <= 3_600_000
+        !!calib?.week && Math.abs(calib.week.start - wk.start) <= 60_000 && Math.abs((calib.week.since ?? calib.week.start) - since) <= 60_000
       const others = sameWeek ? calib!.week!.chats.filter(c => c.id !== ownKey && c.usd >= 0.005) : []
       // Up to four other chats by name (the biggest), else three and the rest together. Each
       // named chat keeps one color all week: they go in the order they first spent this week,
@@ -1404,11 +1448,11 @@ export const register: Register = on => {
           ? Math.max(0, wk.pct - before - share - others.reduce((s, c) => s + c.usd * rate, 0))
           : undefined
       // Each part, in the bar's order and the list's: this chat, the others, the rest together, Unknown.
-      const chatName = (c: { title?: string; from?: number }) => c.title ?? (c.from ? `Another chat (from ${dayClock(c.from, now)})` : 'Another chat')
+      const chatName = (c: { title?: string; from?: number }) => c.title ?? (c.from ? `另一对话（${dayClock(c.from, now)} 起）` : '另一对话')
       const byChat = [
-        { key: 'own', color: THIS_CHAT_FILL, name: 'This chat', usd: ownUsd, strong: true },
+        { key: 'own', color: THIS_CHAT_FILL, name: '本对话', usd: ownUsd, strong: true },
         ...named.map((c, i) => ({ key: c.id, color: OTHER_CHAT_FILLS[i]!, name: chatName(c), usd: c.usd, strong: false })),
-        ...(rest.length ? [{ key: 'more', color: OTHER_CHAT_FILLS[3], name: `${rest.length} more chats`, usd: restUsd, strong: false }] : []),
+        ...(rest.length ? [{ key: 'more', color: OTHER_CHAT_FILLS[3], name: `另外 ${rest.length} 个对话`, usd: restUsd, strong: false }] : []),
       ]
       // The bar: what was used before a reset first, then by chat once the rate is ready; until
       // then the rest of the account's use, in gray.
@@ -1426,9 +1470,9 @@ export const register: Register = on => {
       const lines: { key: string; color: string; name: string; value: string; strong?: boolean }[] = []
       if (others.length || unknown || (rate !== undefined && before)) {
         // What the reading showed when a chat here first saw the reset: use from before then.
-        if (reset && before && rate !== undefined) lines.push({ key: 'before', color: BEFORE_RESET_FILL, name: `Used before ${dayClock(reset.at, now)}`, value: fmtPct(before) })
+        if (reset && before && rate !== undefined) lines.push({ key: 'before', color: BEFORE_RESET_FILL, name: `${dayClock(reset.at, now)} 前已用`, value: fmtPct(before) })
         for (const c of byChat) lines.push({ key: c.key, color: c.color, name: c.name, value: amount(c.usd), strong: c.strong })
-        if (unknown) lines.push({ key: 'unknown', color: UNKNOWN_FILL, name: 'Unknown', value: `≈${fmtShare(unknown)}` })
+        if (unknown) lines.push({ key: 'unknown', color: UNKNOWN_FILL, name: '未知', value: `≈${fmtShare(unknown)}` })
       }
       const head =
         share !== undefined
@@ -1442,20 +1486,20 @@ export const register: Register = on => {
               : Number.isInteger(wk.pct ?? 0)
                 ? '<1%'
                 : '<0.1%'
-      const words = share !== undefined ? 'this chat' : measured !== undefined ? 'while this chat worked' : 'not measured yet'
-      const asOf = now - wk.at > 30 * 60_000 ? ` as of ${dayClock(wk.at, now)}` : ''
+      const words = share !== undefined ? '本对话' : measured !== undefined ? '本对话工作期间' : '尚未测得'
+      const asOf = now - wk.at > 30 * 60_000 ? `（截至 ${dayClock(wk.at, now)}）` : ''
       const firstAt = view.rows[0]?.at
       const caption =
         wk.pct === undefined
-          ? `No reading since the weekly reset ${dayClock(wk.start, now)} yet.`
+          ? `自 ${dayClock(wk.start, now)} 每周重置以来还没有读数。`
           : share === undefined
-            ? `Rough until the estimate is ready: the reading moves in whole steps and counts other chats running at the same time.${reset ? ` The darker part is the ${fmtPct(before)} used before ${dayClock(reset.at, now)}, when a chat here first saw the reset.` : ''}`
+            ? `估算就绪前为粗略值：读数以整档变化，且计入同时运行的其他对话。${reset ? `较深部分是 ${dayClock(reset.at, now)} 某个对话首次看到重置时已用的 ${fmtPct(before)}。` : ''}`
             : !reset && firstAt !== undefined && firstAt < wk.start
-              ? `This week only: since the reset ${dayClock(wk.start, now)}.`
+              ? `仅本周：自 ${dayClock(wk.start, now)} 重置起。`
               : undefined
       weekly = (
         <Box key="weekly" flexDirection="column" gap="xs">
-          {label('weekly-label', 'Weekly limit', `resets ${dayClock(wk.resets, now)}`)}
+          {label('weekly-label', '每周限额', `${dayClock(wk.resets, now)} 重置`)}
           <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="md">
             <Box flexDirection="row" alignItems="flex-end" gap="sm" flexShrink={1} minWidth={0}>
               <Text size="title" weight="semibold" tabular>
@@ -1470,14 +1514,14 @@ export const register: Register = on => {
                 <Text weight="semibold" tabular>
                   {fmtPct(wk.pct)}
                 </Text>
-                <Text dimColor>used{asOf}</Text>
+                <Text dimColor>已用{asOf}</Text>
               </Box>
             ) : null}
           </Box>
           {Svg ? (
             <Svg
               source={stackedMeterSvg(parts, W, 8)}
-              alt={`Weekly limit: ${wk.pct === undefined ? 'no reading this week yet' : `${fmtPct(wk.pct)} used`}${lines.length ? `; ${lines.map(l => `${l.name} ${l.value}`).join(', ')}` : share !== undefined ? `, this chat ${head}` : ''}`}
+              alt={`每周限额：${wk.pct === undefined ? '本周还没有读数' : `已用 ${fmtPct(wk.pct)}`}${lines.length ? `；${lines.map(l => `${l.name} ${l.value}`).join('，')}` : share !== undefined ? `，本对话 ${head}` : ''}`}
               height={8}
             />
           ) : (
@@ -1487,7 +1531,7 @@ export const register: Register = on => {
             <Box flexDirection="column">
               {rate === undefined ? (
                 <Text size="caption" dimColor>
-                  {reset ? 'Since the reset' : 'This week'} by chat, in API-equivalent dollars:
+                  {reset ? '自重置以来' : '本周'}按对话的 API 等价美元：
                 </Text>
               ) : null}
               {lines.map(l => (
@@ -1528,14 +1572,14 @@ export const register: Register = on => {
       const left = est.state === 'warm' ? est.msLeft / ttlMs(ttl) : 0
       cache = (
         <Box key="cache" flexDirection="column" gap="xs">
-          {label('cache-label', 'Cache', `${ttlWords(ttl)} lifetime`)}
+          {label('cache-label', '缓存', `${ttlWords(ttl)}有效期`)}
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             {est.state === 'warm' ? (
-              <Text>◷ Warm for {fmtDuration(est.msLeft)}</Text>
+              <Text>◷ 缓存有效，还剩 {fmtDuration(est.msLeft)}</Text>
             ) : est.state === 'cold' ? (
-              <Text color="warning">▲ Expired {fmtDuration(est.idleMs - ttlMs(ttl))} ago</Text>
+              <Text color="warning">▲ 已于 {fmtDuration(est.idleMs - ttlMs(ttl))}前过期</Text>
             ) : (
-              <Text>↺ Compacted</Text>
+              <Text>↺ 已压缩</Text>
             )}
             {est.state === 'compacted' ? null : (
               <Text dimColor tabular>
@@ -1545,19 +1589,19 @@ export const register: Register = on => {
           </Box>
           {est.state === 'warm' ? (
             Svg ? (
-              <Svg source={meterSvg(left, W, 4, NEUTRAL_COLOR)} alt={`${fmtDuration(est.msLeft)} of the ${ttlWords(ttl)} cache left`} height={4} />
+              <Svg source={meterSvg(left, W, 4, NEUTRAL_COLOR)} alt={`${ttlWords(ttl)}缓存还剩 ${fmtDuration(est.msLeft)}`} height={4} />
             ) : (
               <Text dimColor>{bar(left, 24)}</Text>
             )
           ) : null}
           {est.state === 'warm' ? (
-            <Text dimColor>Your next message ≈ {fmtUsd(est.warmUsd)} to re-read the conversation</Text>
+            <Text dimColor>你的下一条消息约 {fmtUsd(est.warmUsd)} 重读对话</Text>
           ) : est.state === 'cold' ? (
             <Text color="warning">
-              Your next message re-writes it ≈ {fmtUsd(est.coldUsd)} (warm: {fmtUsd(est.warmUsd)})
+              你的下一条消息将重写缓存 ≈ {fmtUsd(est.coldUsd)}（热缓存：{fmtUsd(est.warmUsd)}）
             </Text>
           ) : (
-            <Text dimColor>Since the last request: your next message rebuilds the cache from the summary</Text>
+            <Text dimColor>自上次请求后已压缩：你的下一条消息将根据摘要重建缓存</Text>
           )}
         </Box>
       )
@@ -1581,7 +1625,7 @@ export const register: Register = on => {
         const box = await tryScroll({ to: { key: row.id }, in: PANE, block: 'start' })
         const button = row.origin === 'background' ? box : await tryScroll({ to: { key: `toggle-${row.id}` }, in: PANE, block: 'nearest' })
         dbg($, `jump to #${row.n}: row ${box ?? 'scrolled'}, details ${button ?? 'scrolled'}`)
-        if (box && button) $.ui.toast(`Couldn't scroll to message #${row.n}: ${box}`, { timeoutMs: 6_000 })
+        if (box && button) $.ui.toast(`无法滚动到消息 #${row.n}：${box}`, { timeoutMs: 6_000 })
       } finally {
         await update($, UI, u => ({ ...u, flash: row.id }))
         $.clock.after(FLASH_MS, () => {
@@ -1604,7 +1648,7 @@ export const register: Register = on => {
       const parts = chartSlots(view.rows, W, 92)
       plot = (
         <Box flexDirection="row" alignItems="flex-start">
-          <Svg source={parts.axis} alt="Scale of the chart" width={parts.axisWidth} height={parts.height} />
+          <Svg source={parts.axis} alt="图表刻度" width={parts.axisWidth} height={parts.height} />
           {parts.slots.map(s => (
             <Box
               key={`bar-${s.row.id}`}
@@ -1631,12 +1675,12 @@ export const register: Register = on => {
           <Text size="caption" wrap="truncate-end">
             #{s.row.n} · {s.row.estimated ? '≈' : ''}
             {fmtUsd(s.row.total)}
-            {isColdRow(s.row) ? ' · ▲' : ''} · {preview(s.row.prompt || '(no text)', 30)}
+            {isColdRow(s.row) ? ' · ▲' : ''} · {preview(s.row.prompt || '（无文本）', 30)}
           </Text>
         </Box>
       ))
     } else if (Svg) {
-      plot = <Svg source={miniChartSvg(view.rows, W, 104)} alt={`Cost of the last ${shown} messages: your message and Claude's reply, stacked`} height={104} isInteractive />
+      plot = <Svg source={miniChartSvg(view.rows, W, 104)} alt={`最近 ${shown} 条消息的费用：你的消息与 Claude 的回复，堆叠显示`} height={104} isInteractive />
     }
     const chart = plot ? (
       <Box key="chart" flexDirection="column" gap="xs">
@@ -1645,14 +1689,14 @@ export const register: Register = on => {
           <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
             <Box flexShrink={0}>
               <Text size="caption" weight="medium" dimColor wrap="truncate-end">
-                Cost per message
+                每条消息的费用
               </Text>
             </Box>
             {peek}
           </Box>
           <Box flexShrink={0}>
             <Text size="caption" dimColor wrap="truncate-end">
-              last {shown}
+              最近 {shown}
             </Text>
           </Box>
         </Box>
@@ -1662,25 +1706,25 @@ export const register: Register = on => {
             ■
           </Text>
           <Text size="caption" dimColor>
-            your message
+            你的消息
           </Text>
           <Text size="caption" color={CLAUDE_COLOR}>
             ■
           </Text>
           <Text size="caption" dimColor>
-            Claude's reply
+            Claude 的回复
           </Text>
           <Text size="caption" color="warning">
             ▲
           </Text>
           <Text size="caption" dimColor>
-            cache lapsed
+            缓存过期
           </Text>
         </Box>
       </Box>
     ) : (
       <Box key="spark" flexDirection="column" gap="xs">
-        {label('spark-label', 'Cost per message', `last ${Math.min(30, view.rows.length)}`)}
+        {label('spark-label', '每条消息的费用', `最近 ${Math.min(30, view.rows.length)}`)}
         <Text dimColor>{sparkline(view.rows)}</Text>
       </Box>
     )
@@ -1702,8 +1746,8 @@ export const register: Register = on => {
         )
       }
       const isOpen = expanded.has(row.id)
-      const origin = originLabel(row.origin).replace(/: $/, '')
-      const meta = [`#${row.n}`, clock(row.at), origin, row.open ? 'running' : row.live ? 'live' : ''].filter(Boolean).join(' · ')
+      const origin = originLabel(row.origin).replace(/：$/, '')
+      const meta = [`#${row.n}`, clock(row.at), origin, row.open ? '进行中' : row.live ? '实时' : ''].filter(Boolean).join(' · ')
       const weekly = weeklyShare(row, calib)
       const lapse = lapseWords(row)
       const cold = coldWords(row, ttl)
@@ -1713,7 +1757,7 @@ export const register: Register = on => {
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
             <Box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0}>
               <Text weight="medium" wrap="truncate-end">
-                {row.prompt || '(no text)'}
+                {row.prompt || '（无文本）'}
               </Text>
             </Box>
             <Text weight="semibold" tabular>
@@ -1726,14 +1770,14 @@ export const register: Register = on => {
               <Text size="caption" dimColor wrap="truncate-end">
                 {meta}
               </Text>
-              <Button key={`toggle-${row.id}`} plain dimColor label={isOpen ? 'Hide details' : 'Details'} onPress={() => toggle(row.id)} />
+              <Button key={`toggle-${row.id}`} plain dimColor label={isOpen ? '收起详情' : '详情'} onPress={() => toggle(row.id)} />
             </Box>
             {weekly ? (
               <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
                 <Text weight="semibold" tabular>
                   {weekly}
                 </Text>
-                <Text dimColor>weekly</Text>
+                <Text dimColor>每周</Text>
               </Box>
             ) : null}
           </Box>
@@ -1752,7 +1796,7 @@ export const register: Register = on => {
             <Box flexDirection="column" gap="xs" marginTop="xs">
               <Box flexDirection="row" gap="sm">
                 <Text color={YOU_COLOR}>■</Text>
-                <Text tabular>You {fmtUsd(row.you)}</Text>
+                <Text tabular>你 {fmtUsd(row.you)}</Text>
                 <Text dimColor wrap="truncate-end">
                   {youWords(row)}
                 </Text>
@@ -1775,7 +1819,7 @@ export const register: Register = on => {
               ))}
               {row.agentCold.count ? (
                 <Text dimColor>
-                  △ {row.agentCold.count} agent request{row.agentCold.count === 1 ? '' : 's'} found the agent's 5-minute cache lapsed: +{fmtUsd(row.agentCold.penalty)}
+                  △ {row.agentCold.count} 次代理请求遇到代理的 5 分钟缓存过期：+{fmtUsd(row.agentCold.penalty)}
                 </Text>
               ) : null}
               {plan ? (
@@ -1801,35 +1845,35 @@ export const register: Register = on => {
       <Box key="foot" flexDirection="column" gap="xs" marginTop="lg">
         {hidden > 0 ? (
           <Text size="caption" dimColor>
-            {hidden} older messages not shown (the command-line report lists them all).
+            另有 {hidden} 条更早的消息未显示（命令行报告会列出全部）。
           </Text>
         ) : null}
         {view.source === 'live' ? (
           <Text size="caption" dimColor>
-            Counting live: the transcript has not been read yet.
+            实时统计中：尚未读取转录文件。
           </Text>
         ) : null}
-        <Button key="usage-meter-about" plain dimColor label={about ? 'Hide notes' : 'About these numbers'} onPress={() => toggle(ABOUT)} />
+        <Button key="usage-meter-about" plain dimColor label={about ? '收起说明' : '关于这些数字'} onPress={() => toggle(ABOUT)} />
         {about ? (
           <Box flexDirection="column" gap="xs">
             <Text size="caption" dimColor>
-              You: what reading the conversation plus your new message cost. Claude: everything it did to answer, thinking, writing, tools, agents and the advisor.
+              你：读取对话加上你的新消息的费用。Claude：为回答所做的一切，思考、写作、工具、代理和顾问。
             </Text>
             <Text size="caption" dimColor>
-              Dollars are API list-price equivalents for comparison; a subscription doesn't charge them.
+              美元是按 API 标价折算的等价费用，仅供比较；订阅不会实际收取。
             </Text>
             <Text size="caption" dimColor>
               {weeklyNote(calib, now)}
             </Text>
             <Text size="caption" dimColor>
-              The estimate runs high while something the meter can't see uses your account: claude.ai, the phone, another computer, or a chat here that hasn't loaded this version of the meter (run /reload-plugins there). Each message's measured change is in its details.
+              当用量计看不到的东西也在使用你的账户时，估算会偏高：claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量计的对话（在那里运行 /reload-plugins）。每条消息实测的变化在其详情中。
             </Text>
             <Text size="caption" dimColor>
-              Weekly limit splits your week by chat: this one, each other chat on this computer that runs this version of the meter (by its title), and Unknown, what the reading moved that none of them accounts for: chats that haven't loaded this version (run /reload-plugins there), claude.ai, the phone, another computer. Until the estimate is ready it lists each chat's dollars this week instead.
+              每周限额按对话拆分你的一周：本对话、这台电脑上运行此版本用量计的其他每个对话（按标题），以及未知——读数移动了但没有任何对话能解释的部分：未加载此版本的其他对话（在那里运行 /reload-plugins）、claude.ai、手机、另一台电脑。估算就绪前，改为列出每个对话本周的美元数。
             </Text>
             {view.estimatedRequests ? (
               <Text size="caption" dimColor>
-                ≈ {view.estimatedRequests} agent request{view.estimatedRequests === 1 ? '' : 's'} had incomplete output counts in the transcript: their output is estimated, likely low.
+                ≈ {view.estimatedRequests} 次代理请求在转录中的输出计数不完整：其输出为估算值，可能偏低。
               </Text>
             ) : null}
           </Box>
@@ -1842,10 +1886,10 @@ export const register: Register = on => {
         {demo ? (
           <Box key="demo" flexDirection="row" gap="sm" marginBottom="sm">
             <Text size="caption" weight="medium" color="suggestion">
-              Sample data
+              示例数据
             </Text>
             <Text size="caption" dimColor>
-              /usage-meter demo shows this chat again
+              再次输入 /usage-meter demo 显示本对话
             </Text>
           </Box>
         ) : null}
@@ -1853,7 +1897,7 @@ export const register: Register = on => {
         {weekly}
         {cache}
         {chart}
-        {label('messages-label', 'Messages', 'newest first')}
+        {label('messages-label', '消息', '最新的在前')}
         {rowNodes}
         {notes}
       </Box>
@@ -1878,14 +1922,14 @@ export const register: Register = on => {
     let warn = false
     if (e.props.isWorking && last && last.open) {
       const n = last.mainReqs + last.agentReqs
-      line = `● This message so far: you ${fmtUsd(last.you)} · Claude ${fmtUsd(last.claude)} · ${n} request${n === 1 ? '' : 's'}`
+      line = `● 本条消息截至目前：你 ${fmtUsd(last.you)} · Claude ${fmtUsd(last.claude)} · ${n} 次请求`
     } else if (est.state === 'cold') {
       warn = true
-      line = `▲ Cache expired ${fmtDuration(est.idleMs - ttlMs(ttl))} ago: your next message re-writes ${fmtTokens(est.contextTokens)} tokens ≈ ${fmtUsd(est.coldUsd)} (warm: ${fmtUsd(est.warmUsd)})`
+      line = `▲ 缓存已于 ${fmtDuration(est.idleMs - ttlMs(ttl))}前过期：下一条消息将重写 ${fmtTokens(est.contextTokens)} tokens ≈ ${fmtUsd(est.coldUsd)}（热缓存：${fmtUsd(est.warmUsd)}）`
     } else if (est.state === 'compacted') {
-      line = '↺ Conversation compacted: your next message rebuilds the cache from the summary'
+      line = '↺ 对话已压缩：你的下一条消息将根据摘要重建缓存'
     } else if (est.state === 'warm') {
-      line = `◷ Cache warm ${fmtDuration(est.msLeft)} · next message ≈ ${fmtUsd(est.warmUsd)} to re-read ${fmtTokens(est.contextTokens)}${last ? ` · last: you ${fmtUsd(last.you)}, Claude ${last.estimated ? '≈' : ''}${fmtUsd(last.claude)}` : ''}`
+      line = `◷ 缓存有效，还剩 ${fmtDuration(est.msLeft)} · 下一条消息约 ${fmtUsd(est.warmUsd)} 重读 ${fmtTokens(est.contextTokens)}${last ? ` · 上一条：你 ${fmtUsd(last.you)}，Claude ${last.estimated ? '≈' : ''}${fmtUsd(last.claude)}` : ''}`
     } else {
       return next(e)
     }
@@ -1910,8 +1954,8 @@ export const register: Register = on => {
             )}
           </Box>
           <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
-            <Button key="usage-meter-open" plain label="Usage" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
-            <Button key="usage-meter-hide" plain label="Hide" onPress={hide} />
+            <Button key="usage-meter-open" plain label="用量" onPress={() => $.ui.open({ id: PANE, title: TITLE })} />
+            <Button key="usage-meter-hide" plain label="隐藏" onPress={hide} />
           </Box>
         </Box>
       </Box>

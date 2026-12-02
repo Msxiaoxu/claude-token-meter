@@ -14,7 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const src = resolve(here, '..', 'plugins', 'usage-meter')
 const target = process.argv[2]
 if (!target) {
-  console.error('usage: node scripts/sync-dev-mod.mjs <mods folder>')
+  console.error('用法：node scripts/sync-dev-mod.mjs <mods 目录>')
   process.exit(2)
 }
 const dest = join(resolve(target), 'usage-meter')
@@ -36,4 +36,4 @@ const prune = (dir) => {
 }
 prune(dest)
 cpSync(src, dest, { recursive: true, filter: (p) => !skip(relative(src, p)) })
-console.log(`Copied ${src}\n    to ${dest}`)
+console.log(`已复制 ${src}\n  到 ${dest}`)

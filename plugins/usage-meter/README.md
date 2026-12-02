@@ -1,53 +1,53 @@
-# usage-meter
+# usage-meter（用量计）
 
-A Claude Code mod that shows how much usage **each message** used. Each one is split into your message (reading the conversation plus your text) and Claude's reply (its output, tool calls, subagents, workflow agents and the advisor). It's measured in tokens as the API reported them, API-equivalent dollars, and the plan-limit points Claude Code measured while the message ran.
+一个 Claude Code 模组，显示**每一条消息**用了多少用量。每条消息拆成你的消息（读取对话加上你的文本）和 Claude 的回复（它的输出、工具调用、子代理、工作流代理和顾问）。计量单位是 API 报告的 token、API 等价美元，以及消息运行期间 Claude Code 实测的套餐限额点数。
 
-It also makes the prompt cache visible:
+它还把提示缓存变得可见：
 
-- **A countdown above the prompt** while the cache is warm.
-- **A warning once it has lapsed**, with what your next message will cost to re-write the conversation.
-- **A flag on every message that paid for a lapsed cache**, including waits inside a turn, such as a question left pending for hours, and turns a background task or another session started.
-- **After a compaction**, a note that the next message rebuilds the cache from the summary.
+- **输入框上方的倒计时**，缓存有效期间显示。
+- **过期后的警告**，附下一条消息重写对话的费用。
+- **在每个为过期缓存付了钱的消息上标出**，包括轮内的等待（比如一个问题挂了几小时），以及后台任务或其他会话发起的一轮。
+- **压缩之后**，注明下一条消息将根据摘要重建缓存。
 
-## Install
+## 安装
 
-At the prompt of a Claude Code terminal session:
+在 Claude Code 终端会话的提示符下：
 
 ```
-/plugin install usage-meter --marketplace NessDan/claude-token-usage
+/plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
 ```
 
-From a shell:
+在 shell 中：
 
 ```bash
-claude plugin install usage-meter --marketplace NessDan/claude-token-usage
+claude plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
 ```
 
-In the desktop app: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `NessDan/claude-token-usage`, then **Add plugin**. Every new session then loads it; a chat already open gets it with `/reload-plugins`.
+在桌面应用里：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-usage` **Add marketplace**，再 **Add plugin**。之后每个新会话都会加载；已经打开的聊天用 `/reload-plugins` 加载。
 
-## Use
+## 使用
 
-- **The pane** opens beside the chat in the desktop app, or type `/usage-meter`. Messages are listed newest first. Each of the newest 40 can list its requests: the first 40 main-thread requests and advisor calls one by one (the rest as one line), and each agent as one line.
-- **A line under each of Claude's replies** shows what the turn had used when the reply ended (display only). It's counted live, so it leaves out the advisor model's own tokens and anything agents do after the reply; the pane's row adds them once the transcript is read. `/usage-meter notes-off` turns it off.
-- **`/usage-meter demo`** fills the pane with sample data, marked as such, to see all of it before your own data gets there; type it again to go back.
-- **The band above the prompt** has a Hide button, which says how to bring it back. `/usage-meter hide` and `/usage-meter show` do the same by command, and `/usage-meter` on its own shows the band and opens the pane.
-- **The report**, for any session on disk, from a terminal in a clone of the repository (Node 22.18+):
+- **面板**在桌面应用的对话旁打开，或输入 `/usage-meter`。消息最新的在前。最新的 40 条各自可以列出请求：前 40 次主线程请求和顾问调用逐条列出（其余合并为一行），每个代理一行。
+- **Claude 每条回复下方的一行**显示回复结束时这一轮已用的量（仅显示）。它是实时统计的，所以不含顾问模型自身的 token 和回复之后代理做的事；转录读取后，面板的行会补上它们。`/usage-meter notes-off` 可关闭。
+- **`/usage-meter demo`** 用示例数据填满面板（并标明是示例），在你自己的数据到来之前先看全貌；再输一次返回。
+- **输入框上方的状态带**有一个"隐藏"按钮，并说明如何找回。`/usage-meter hide` 和 `/usage-meter show` 用命令做同样的事；单独运行 `/usage-meter` 会显示状态带并打开面板。
+- **报告**：对磁盘上任何会话，在仓库克隆的终端里（Node 22.18+）：
 
   ```bash
   node plugins/usage-meter/cli/usage-report.ts --all
   ```
 
-  `--help` lists the options, including `--html` for a page with a chart.
+  `--help` 列出选项，包括 `--html`，生成带图表的页面。
 
-## How it counts
+## 它如何统计
 
-- **Usage is read from two sources:**
-  - live, from every model request as it finishes;
-  - after each turn, from the session's transcript, which gives the cache split by lifetime, the advisor model's own tokens and agents' transcripts. Older transcripts (Claude Code 2.1.219 to 2.1.293) lost part of some agents' output counts; those are estimated and marked ≈.
+- **用量来自两个来源：**
+  - 实时：每次模型请求完成时；
+  - 每轮之后：来自会话的转录，它给出按缓存寿命的拆分、顾问模型自身的 token 和代理的转录。较旧的转录（Claude Code 2.1.219 至 2.1.293）丢失了部分代理的输出计数；这些按估算处理并标记 ≈。
 
-  Transcripts over 4 MB are summarized by `scripts/summarize.ts` through Node.
-- **Dollars are Anthropic API list prices.** A subscription doesn't charge them; they are for comparison.
-- **The weekly share starts as Claude Code's own reading.** Each message shows how far your weekly limit moved while it ran. It's account-wide, so your other sessions running at the same time count too, and the reading moves in coarse steps, so a small message shows "<1%". When no reading had come in for a few minutes before a message, its change also covers that time, and its details say since when.
-- **Then it becomes an estimate (≈):** the message's dollars times a rate calibrated from your weekly readings. Every chat running the meter shares what it spent and the readings it saw (in the plugin's own store), so several chats at once are counted together. It takes over once 3 points have been measured between closely timed steps of the weekly reading while chats here were working, and the measured change moves to the message's details. Use the meter can't see at the same time (claude.ai, the phone, another computer, a chat that hasn't reloaded the meter) makes it run high.
+  超过 4 MB 的转录由 `scripts/summarize.ts` 通过 Node 汇总。
+- **美元是 Anthropic API 标价。** 订阅不会实际收取；它们用于比较。
+- **每周占比起初是 Claude Code 自己的读数。** 每条消息显示它运行期间你的每周限额移动了多少。这是账户级的，所以同时运行的其他会话也计入，而且读数以整档变化，小消息会显示 "<1%"。如果消息之前几分钟没有读数进来，它的变化也覆盖那段时间，详情里会注明从何时算起。
+- **随后它变成估算（≈）：** 消息的美元数乘以从你的每周读数校准出的比率。每个运行用量计的对话都分享它花了多少、看到了哪些读数（在插件自己的存储里），所以多个对话同时运行会合并计算。一旦在对话工作期间、时间相近的档变之间测到 3 个点，估算就接手，实测变化移到消息的详情里。用量计同时看不到的使用（claude.ai、手机、另一台电脑、尚未重载用量计的对话）会让它偏高。
 
-The repository README and `docs/` explain the details.
+仓库 README 和 `docs/` 解释了细节。

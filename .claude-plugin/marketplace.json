@@ -1,14 +1,14 @@
 {
   "name": "claude-token-usage",
-  "description": "A per-message usage meter for Claude Code: your message versus Claude's reply, the prompt cache and your plan limits.",
+  "description": "Claude Code 的按消息用量计：你的消息与 Claude 的回复、提示缓存和套餐限额。",
   "owner": {
-    "name": "NessDan"
+    "name": "Msxiaoxu"
   },
   "plugins": [
     {
       "name": "usage-meter",
       "source": "./plugins/usage-meter",
-      "description": "Shows how much usage every message used: your message and Claude's reply, the prompt-cache countdown and idle penalties."
+      "description": "显示每条消息用了多少用量：你的消息与 Claude 的回复、提示缓存倒计时和空闲惩罚。"
     }
   ]
 }

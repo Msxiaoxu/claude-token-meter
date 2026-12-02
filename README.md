@@ -1,166 +1,168 @@
-# Claude usage meter
+# Claude 用量计
 
-See how much usage **every message** uses in Claude Code: your message, and Claude's reply. It also shows the prompt cache, so you can see why coming back to an old conversation can eat a chunk of your limits, before you send.
+看清 Claude Code 里**每一条消息**用了多少用量：你的消息，以及 Claude 的回复。它还把提示缓存显示出来，让你在发送之前就知道，回到一段旧对话为什么可能吃掉你一大块限额。
 
-Claude Code's own `/usage` shows session totals, and the desktop app shows context and plan-limit rings. Neither breaks usage down by message. This does: each message's row shows what it cost in API-equivalent dollars and its share of your weekly limit, flags a lapsed cache, and opens to the tokens behind it.
+Claude Code 自带的 `/usage` 显示会话合计，桌面应用显示上下文和套餐限额圆环；两者都不按消息拆分。这个工具会：每条消息一行，显示它的 API 等价美元和占每周限额的比例，标出过期的缓存，展开还能看到背后的 token。
 
-Two pieces:
+分两部分：
 
-- **A mod for Claude Code** (desktop app and terminal): a pane beside the chat with one row per message, a one-line band above the prompt, a usage line under each reply, and a `/usage-meter` command.
-- **A command-line report** over the conversations already on your computer, as a terminal table or an HTML page.
+- **Claude Code 的模组**（桌面应用和终端）：对话旁的面板，每条消息一行；输入框上方的一条状态带；每条回复下方的一行用量；以及一个 `/usage-meter` 命令。
+- **命令行报告**：读取你电脑上已有的对话，输出终端表格或 HTML 页面。
 
-<p align="center"><img src="docs/images/usage-pane.png" width="400" alt="The usage meter's pane in the Claude desktop app, showing sample data: this chat's total split into your messages and Claude's replies, what lapsed caches cost, the weekly limit split by chat with each chat's share in its own color and the unknown rest in gray, the cache countdown, and a chart of each message's cost"></p>
-<p align="center"><sub>Sample data, from <code>/usage-meter demo</code>.</sub></p>
+<p align="center"><img src="docs/images/usage-pane.png" width="400" alt="Claude 桌面应用中用量计的面板，显示示例数据：本对话的合计拆分为你的消息与 Claude 的回复、过期缓存的损失、按对话拆分的每周限额（每个对话按自己的颜色，未知部分为灰色）、缓存倒计时，以及每条消息费用的图表"></p>
+<p align="center"><sub>示例数据，来自 <code>/usage-meter demo</code>。</sub></p>
 
-## Install
+## 安装
 
-At the prompt of a Claude Code terminal session:
+在 Claude Code 终端会话的提示符下：
 
 ```
-/plugin install usage-meter --marketplace NessDan/claude-token-usage
+/plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
 ```
 
-Answer `y` to add the marketplace, then press Enter for the user scope, which loads the meter in every session on your computer. It's active right away in that session.
+添加市场时回答 `y`，然后按回车选择 user 范围，这样本机每个会话都会加载用量计。当前会话立即生效。
 
-From a shell:
+在 shell 中：
 
 ```bash
-claude plugin install usage-meter --marketplace NessDan/claude-token-usage
+claude plugin install usage-meter --marketplace Msxiaoxu/claude-token-usage
 ```
 
-In the desktop app, where `/plugin` doesn't run: click **+** next to the prompt box, then **Plugins**, **Add marketplace** with `NessDan/claude-token-usage`, then **Add plugin**. A chat that was already open picks the meter up with `/reload-plugins`; new chats load it on their own.
+在桌面应用里（`/plugin` 无法运行）：点击输入框旁的 **+**，进入 **Plugins**，用 `Msxiaoxu/claude-token-usage` **Add marketplace**，再 **Add plugin**。已经打开的聊天用 `/reload-plugins` 加载；新聊天会自动加载。
 
-Already installed? From a shell, `claude plugin update usage-meter@claude-token-usage`, then `/reload-plugins` in each open chat.
+已经装过？在 shell 中执行 `claude plugin update usage-meter@claude-token-usage`，然后在每个打开的聊天里运行 `/reload-plugins`。
 
-Then open the pane with `/usage-meter`. To see all of it before your own data gets there, `/usage-meter demo` fills it with sample data, and the same command goes back.
+之后用 `/usage-meter` 打开面板。想在自己的数据到来之前先看全貌，`/usage-meter demo` 会填入示例数据，再输一次即可返回。
 
-Built and tested on Claude Code 2.1.325. The one-line install needs 2.1.275 or later. The command-line report needs Node 22.18 or later.
+在 Claude Code 2.1.325 上构建和测试。单行安装需要 2.1.275 或更新版本。命令行报告需要 Node 22.18 或更新版本。
 
-## What it shows
+## 它显示什么
 
-**The pane** opens beside the chat (type `/usage-meter`). From the top:
+**面板**在对话旁打开（输入 `/usage-meter`）。从上到下：
 
-- **This chat**: the total, split into your messages and Claude's replies, and what lapsed caches cost.
-- **Weekly limit**: this chat's share of your weekly limit since the last reset, beside how much your account has used in all and when it resets. Once the meter can estimate it, the bar splits your week by chat, a color each: this chat, each other chat on this computer that runs the meter (by its title), and **Unknown** in gray, what none of them accounts for (claude.ai, your phone, other computers), each listed under the bar with its share. Until then the section shows how far the weekly reading moved while this chat worked, which is rough because other chats running at the same time count too, and lists each chat's API-equivalent dollars this week.
-- **Cache**: how long the conversation stays cached, and what your next message costs to re-read it, or, once it has expired, to write it all again. The countdown runs from when your last request was sent, as the cache's own lifetime does, so the time Claude spends answering counts too.
-- **Cost per message**: the last 40 messages, with ▲ where a cache had lapsed. In the desktop app, hovering a bar shows its message's number, cost and first words beside the section's title, and a ↓ under the bar; clicking ↓ scrolls the pane to that message, which stays highlighted for a few seconds.
-- **Messages**, newest first:
-
-```
-ok now build it                                       $5.29
-#12 · 8:41 PM   Details                      ≈0.64% weekly
-▲ Cache had lapsed, after 2h 13m away: +$1.84
-```
-
-Each message shows what it cost and its share of your weekly limit, side by side. Once the meter has calibrated it, the share is an estimate marked ≈ (see [Reading the numbers](#reading-the-numbers)). Until then it's how far Claude Code's own weekly reading moved while the message ran: "+1%", or "<1%" when the reading didn't move. A third line appears only when a cache had lapsed. **Details** opens the rest: what your message cost against Claude's reply, why the cache lapsed and how much it wrote again, the measured plan change, and each request. A row that a background task or another session started is labelled with what started it. "About these numbers" at the bottom explains the figures.
-
-**The band above the prompt** depends on what's happening:
-
-- while Claude works: what this message has used so far;
-- while the cache is warm: how long it has left, and what your next message costs to re-read the conversation;
-- once it has lapsed: what your next message will cost to write it all again.
-
-**A line under each reply**, display only (Claude never sees it):
+- **本对话**：合计，拆成你的消息和 Claude 的回复，以及过期缓存造成的损失。
+- **每周限额**：自上次重置以来本对话占每周限额的比例，旁边是你的账户总共用了多少、何时重置。一旦用量计能估算，条形图会按对话拆分你的一周，每个一个颜色：本对话、这台电脑上运行用量计的其他每个对话（按标题），以及灰色的**未知**——它们都解释不了的部分（claude.ai、手机、其他电脑）；每个都在条形图下按自己的份额列出。估算就绪前，这一节显示本对话工作期间每周读数的变化（这是粗略值，因为同时运行的其他对话也计入），并列出每个对话本周的 API 等价美元。
+- **缓存**：对话还能缓存多久，以及你的下一条消息重读它要花多少；缓存过期后则显示重写全部内容的费用。倒计时从你上次请求发出时算起，与缓存自身的寿命一致，所以 Claude 回答所花的时间也计入。
+- **每条消息的费用**：最近 40 条消息，缓存过期处标 ▲。在桌面应用里，悬停某根柱子会在本节标题旁显示该消息的编号、费用和开头文字，柱子下方出现 ↓；点击 ↓ 会把面板滚动到那条消息，并高亮几秒。
+- **消息**，最新的在前：
 
 ```
-Usage: you $0.31 (read 236k from cache) · Claude $1.10 (14 requests · 18k written) · ≈0.17% of weekly · Plan (all your sessions): Weekly +1%
+好的，开始构建                                        $5.29
+#12 · 20:41   详情                      ≈0.64% 每周
+▲ 缓存已过期（离开 2小时13分 后）：+$1.84
 ```
 
-**A toast** when a turn had to re-write the conversation because its cache had lapsed, and that cost $0.25 or more.
+每条消息并排显示它的费用和占每周限额的比例。一旦用量计完成校准，这个比例就是标记 ≈ 的估算（见[如何解读这些数字](#如何解读这些数字)）。在那之前，它是消息运行期间 Claude Code 自己每周读数的变化："+1%"，读数没动时则是 "<1%"。只有缓存过期时才会出现第三行。**详情**展开其余内容：你的消息与 Claude 回复各自的花费、缓存为何过期和重写了多少、实测的套餐变化，以及每一次请求。后台任务或其他会话发起的行会标明发起者。底部的"关于这些数字"解释各项数字。
 
-| Command | What it does |
+**输入框上方的状态带**随情况变化：
+
+- Claude 工作时：本条消息截至目前用了多少；
+- 缓存有效时：还剩多久，下一条消息重读对话要花多少；
+- 过期后：下一条消息重写全部内容要花多少。
+
+**每条回复下方的一行**，仅显示用（Claude 看不到）：
+
+```
+用量：你 $0.31（从缓存读取 236k） · Claude $1.10（14 次请求 · 写出 18k） · 每周 ≈0.17% · 套餐（全部会话）：每周 +1%
+```
+
+**一条提示（toast）**：某一轮因为缓存过期不得不重写对话，且代价达到 $0.25 或更多时出现。
+
+| 命令 | 作用 |
 | --- | --- |
-| `/usage-meter` | opens the pane, and shows the band if it was hidden |
-| `/usage-meter hide`, `/usage-meter show` | hides or shows the band in that chat (the band's Hide button does the same and says how to get it back) |
-| `/usage-meter notes-off`, `/usage-meter notes-on` | turns the line under each reply off or on |
-| `/usage-meter demo` | fills the pane with sample data, to see all of it (the weekly split by chat included) before your own data gets there; again to go back |
+| `/usage-meter` | 打开面板；状态带被隐藏时重新显示 |
+| `/usage-meter hide`、`/usage-meter show` | 隐藏或显示该聊天里的状态带（状态带上的"隐藏"按钮效果相同，并说明如何找回） |
+| `/usage-meter notes-off`、`/usage-meter notes-on` | 关闭或开启每条回复下方的用量行 |
+| `/usage-meter demo` | 用示例数据填满面板，在你自己的数据到来之前先看全貌（含按对话的每周拆分）；再输一次返回 |
 
-## Why one message can cost so much more than another
+## 为什么一条消息会比另一条贵这么多
 
-Every message re-sends the whole conversation to Claude.
+每条消息都会把整个对话重新发送给 Claude。
 
-- Claude keeps a recently used conversation in a **prompt cache**. While it's there, re-reading it is cheap: on Opus 5.5, 5% of the normal input price.
-- The cache expires after a while with no requests. On a Claude subscription, within its usage limits, that's **1 hour** for the main conversation. It's 5 minutes for subagents and workflows, and 5 minutes once you're drawing on extra usage.
-- The first message after it expires has to **write the whole conversation into the cache again**, at 2× the input price.
+- Claude 会把最近用过的对话保存在**提示缓存**里。只要它还在，重读就很便宜：在 Opus 5.5 上是正常输入价的 5%。
+- 一段时间没有请求后，缓存会过期。在 Claude 订阅上、包内用量范围内，主对话的缓存是 **1 小时**。子代理和工作流是 5 分钟；一旦动用额外用量（overage），也是 5 分钟。
+- 过期后的第一条消息必须**把整个对话重新写入缓存**，按输入价的 2 倍计费。
 
-So the same message can cost **20× to 80× more** than it would have an hour earlier, depending on the model. The same thing happens mid-turn: answer a question or permission prompt after the cache has lapsed, and the next request re-writes the conversation. A background task or workflow that finishes after the cache has lapsed wakes Claude, and that turn pays it too.
+所以同一条消息的代价可能比一小时前高出 **20 到 80 倍**，取决于模型。轮内也一样：缓存过期后回答一个问题或权限提示，下一次请求就会重写对话。缓存过期后完成的后台任务或工作流会唤醒 Claude，那一轮也要付这笔钱。
 
-**Idle compaction** helps with big conversations. When one has reached 200,000 tokens and you've been away about an hour, Claude Code summarizes it while the cache is still warm (setting `idleCompaction`, on by default; your computer has to stay awake). Running `/compact` yourself before you step away does the same for any conversation. Once the cache has lapsed, `/compact` has to reprocess the whole history uncached, so it saves much less.
+**空闲压缩（idle compaction）**对长对话有帮助。当对话达到 200,000 token、你离开约一小时，Claude Code 会在缓存还有效时先总结它（设置项 `idleCompaction`，默认开启；电脑需保持唤醒）。你在离开前手动运行 `/compact` 对任何对话也有同样效果。缓存过期后再 `/compact`，就得把整段历史未缓存地重新处理一遍，省下的就少得多。
 
-[docs/HOW-USAGE-WORKS.md](docs/HOW-USAGE-WORKS.md) explains usage, caching and compaction in detail, with sources.
+[docs/HOW-USAGE-WORKS.md](docs/HOW-USAGE-WORKS.md) 详细解释了用量、缓存和压缩，并附来源。
 
-## Reading the numbers
+## 如何解读这些数字
 
-- **You** is what your message cost before Claude did anything: reading the whole conversation plus your new text. That's cheap when the cache is warm, and expensive when it has lapsed.
-- **Claude** is everything Claude did to answer: thinking and writing, each tool round trip (every one re-sends the conversation), subagents and workflow agents, and the advisor.
-- **Dollars** are Anthropic's API list prices applied to the token counts the API reported. A subscription doesn't charge them; they're the best common scale for comparing messages, because Anthropic doesn't publish how tokens map to plan limits. A dollar figure marked ≈ includes output that had to be estimated.
-- **The weekly share** ("+1% weekly"), until the estimate below is ready, is how far Claude Code's own reading of your weekly limit moved while the message ran. It's account-wide, so anything else using your account at the time counts too, and it's coarse: the reading often moves in whole-percent steps, so a short message shows "<1%". It's only recorded while the mod is loaded. Once the estimate takes its place, this measured change stays in the message's **Details**.
-- **The estimated weekly share** ("≈0.17% weekly") is the message's dollars times a rate the meter calibrates from your own weekly readings. Each time the weekly reading steps up, the meter notes when. Between two steps the limit moved by exactly their difference, and the meter knows what was spent in between. "About these numbers" in the pane says what the rate is based on, for example "1% of your weekly limit ≈ $8.30 of use here, from 9 points over $75.0 spent by 5 chats on this computer". The **Weekly limit** section adds up this chat's dollars since the last weekly reset the same way.
-  - **Several chats at once don't throw it off.** The readings are account-wide, so every chat running the meter shares the dollars it spent, by the minute, and the readings it saw. The rate divides the points by what all of them spent. A chat dividing by its own spend alone, with four others working, would put every share about five times too high. What each chat shares stays in the plugin's own store on this computer: its dollars by the minute, the weekly readings it saw, and its title (its session title, or its first message), which names it in the other chats' split by chat. Nothing leaves the computer.
-  - **It waits for data.** Until 3 points have been measured between closely timed steps of the weekly reading while chats here were working, a message shows the measured change instead. A stretch never spans a weekly reset or an hour in which no chat here was working, so use elsewhere while this computer was idle stays out.
-  - **A reset inside the week** (of the whole limit, or of one model's part of it, as a Fable reset gives Fable's use back) shows to the meter only as the weekly reading dropping: Claude Code doesn't pass plugins the per-model windows. From then on the **Weekly limit** section counts from the moment a chat here first saw the drop. What the reading showed then is one darker part, "Used before" that time, since the meter can't tell whose that use was; it also holds anything used elsewhere between the reset and that moment. The calibration goes on learning from the steps after it.
-  - **What makes it run high:** use the meter can't see while chats here are working. That's claude.ai in a browser, the phone, another computer, or a chat on this computer that hasn't loaded this version of the meter. That use moves the weekly reading without adding to the dollars. After updating the meter, run `/reload-plugins` in every open chat.
-  - It assumes your plan counts usage in proportion to API prices, which Anthropic doesn't publish. A mix of models or caching unlike the calibration's can shift it. It covers the overall weekly limit, not the separate Fable one.
-- **Cache states** for each message, as the report's Cache column names them (the pane says the same in words, under **Details**):
+- **你**是 Claude 行动之前你的消息的费用：读取整个对话加上你的新文本。缓存热时很便宜，过期后就很贵。
+- **Claude** 是 Claude 为回答所做的一切：思考与写作、每一次工具往返（每次都重发对话）、子代理和工作流代理，以及顾问。
+- **美元**是按 Anthropic API 标价应用于 API 报告的 token 数。订阅不会实际收取；这是比较消息最好的共同尺度，因为 Anthropic 未公布 token 如何映射到套餐限额。标记 ≈ 的美元数包含需要估算的输出。
+- **每周占比**（"+1% 每周"）在下文的估算就绪之前，是消息运行期间 Claude Code 自己每周限额读数移动的幅度。它是账户级的，当时使用你账户的其他东西也会计入，而且很粗：读数通常以整百分点变化，所以短消息显示 "<1%"。只有模组加载期间才会记录。估算接手后，这段实测变化保留在消息的**详情**里。
+- **估算的每周占比**（"≈0.17% 每周"）是消息的美元数乘以用量计从你自己的每周读数校准出的比率。每周读数每上一个台阶，用量计就记下时间。两个台阶之间限额移动的量恰好是它们的差，而用量计知道这期间花了多少。面板里的"关于这些数字"会说明比率的依据，例如"每周限额的 1% ≈ 这里 $8.30 的用量，来自 9 个点、这台电脑上 5 个对话花费的 $75.0"。"**每周限额**"一节用同样的方法累计本对话自上次每周重置以来的美元数。
+  - **多个对话同时运行不会算歪。** 读数是账户级的，所以每个运行用量计的对话都分享它按分钟花费的美元和它看到的读数。比率用所有对话的花费来除这些点数。如果一个对话只按自己的花费来除，而另外四个在同时工作，每个占比会高出约五倍。每个对话分享的内容留在本机插件的存储里：按分钟的美元、看到的每周读数，以及它的标题（会话标题，或第一条消息），其他对话的拆分用它来命名。任何数据都不离开这台电脑。
+  - **它会等数据。** 在对话工作期间、时间相近的档变之间测到 3 个点之前，消息显示实测变化。一段区间不会跨越每周重置，也不会跨越本机没有任何对话工作的一小时，所以本机空闲时在其他地方的使用不会计入。
+  - **一周内的重置**（整个限额的重置，或某一模型那部分的重置，比如 Fable 重置会归还 Fable 的用量）对用量计来说只表现为每周读数下降：Claude Code 不会把按模型的窗口传给插件。从那以后，"**每周限额**"一节从本机某个对话首次看到下降的时刻开始计算。当时的读数显示为单独一块较深的部分——"某某时间前已用"——因为用量计分不清那是谁的用量；重置与该时刻之间在别处的使用也包含在内。校准会继续从之后的台阶学习。
+  - **什么会让它偏高：** 本机对话工作期间用量计看不到的使用。浏览器里的 claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量计的对话。这些使用推动每周读数，却不增加美元数。更新用量计后，在每个打开的聊天里运行 `/reload-plugins`。
+  - 它假设你的套餐按 API 价格的比例计算用量，而 Anthropic 并未公布这一点。与校准时不同的模型组合或缓存方式会让它偏移。它覆盖整体每周限额，不含 Fable 的单独限额。
+- **缓存状态**，以报告"缓存"列的叫法为准（面板在**详情**下用文字表达同样的意思）：
 
-  | State | Meaning |
+  | 状态 | 含义 |
   | --- | --- |
-  | warm | the conversation came from the cache |
-  | ▲ cold | the cache didn't serve the conversation: idle too long, the model changed, or something early in the conversation changed |
-  | ▲ partial | part of the conversation had to be written again |
-  | reset | the context was rebuilt on purpose: after a compaction, or a much shorter conversation (a rewind, cleared tool results) |
-  | first | the session's first message |
+  | 热 | 对话来自缓存 |
+  | ▲ 冷 | 缓存未提供对话：闲置太久、模型切换，或对话前部有改动 |
+  | ▲ 部分 | 对话的一部分需要重写 |
+  | 重置 | 上下文被有意重建：压缩之后，或对话短了很多（回退、清除了工具结果） |
+  | 首条 | 会话的第一条消息 |
 
-## The command-line report
+## 命令行报告
 
-Clone this repository, then from its folder:
+克隆本仓库，然后在仓库目录中：
 
 ```bash
 npm run report
 ```
 
-That shows your latest session. The other forms:
+这会显示你最近的会话。其他形式：
 
 ```bash
 npm run report -- --all
 ```
 
 ```bash
-npm run report -- <session-id> --html report.html
+npm run report -- <会话 id> --html report.html
 ```
 
 ```bash
 npm run stats
 ```
 
-`--all` lists every session, most lost to lapsed caches first. `--html` writes a page with a chart and the full table. `npm run stats` sums your whole history: what was lost to lapsed caches, on your messages, mid-turn and inside agents, counting resumed and forked sessions once. `npm run report -- --help` lists every option. The report only reads the transcripts in `~/.claude/projects`; it changes nothing.
+`--all` 列出全部会话，缓存过期损失最多的在前。`--html` 写出带图表和完整表格的页面。`npm run stats` 汇总你的全部历史：过期缓存损失了多少，分布在你的消息、轮内和代理内，恢复和分支的会话只计一次。`npm run report -- --help` 列出所有选项。报告只读取 `~/.claude/projects` 里的转录文件，不做任何修改。
 
-## Limits
+## 局限
 
-- **Compaction's summary request isn't written to the transcript.** The mod records it live and shows it as its own row; the command-line report can't see it.
-- **Older agent transcripts** (Claude Code 2.1.219 to 2.1.293) recorded only part of each agent request's output. Those outputs are estimated from the text the agent wrote and marked ≈. Thinking isn't in the file, so the estimate runs low.
-- **Per-model weekly limits** (a separate Fable weekly bucket, say) show in Claude Code's `/usage`, but Claude Code 2.1.325 doesn't pass them to plugins. So the meter shows only the 5-hour and overall weekly windows, and estimates shares of the overall weekly one.
-- **The weekly share is an estimate.** It runs high while something the meter can't see uses your account at the same time as the chats here (see [Reading the numbers](#reading-the-numbers)). It's also only as good as its assumption that your plan counts usage in proportion to API prices.
-- **Prices are list prices as of November 2026** ([plugins/usage-meter/lib/pricing.ts](plugins/usage-meter/lib/pricing.ts)). A model missing from the table is priced as Opus 5.5, and its name says so wherever it's shown.
-- **Very large sessions need Node.** The mod reads transcripts over 4 MB through Node.
+- **压缩的总结请求不会写入转录文件。** 模组实时记录并作为单独一行显示；命令行报告看不到它。
+- **较早的代理转录**（Claude Code 2.1.219 至 2.1.293）只记录了每次代理请求输出的一部分。这些输出按代理写出的文本估算，并标记 ≈。思考内容不在文件里，所以估算偏低。
+- **按模型的每周限额**（比如 Fable 单独的每周桶）会显示在 Claude Code 的 `/usage` 里，但 Claude Code 2.1.325 不会把它们传给插件。所以用量计只显示 5 小时和整体每周窗口，估算的也是整体每周限额的占比。
+- **每周占比是估算。** 当用量计看不到的东西与这里的对话同时使用你的账户时，它会偏高（见[如何解读这些数字](#如何解读这些数字)）。它的好坏也取决于"套餐按 API 价格比例计量"这一假设。
+- **价格是 2026 年 11 月的标价**（[plugins/usage-meter/lib/pricing.ts](plugins/usage-meter/lib/pricing.ts)）。价格表中缺失的模型按 Opus 5.5 计价，显示时会注明。
+- **很大的会话需要 Node。** 超过 4 MB 的转录由模组通过 Node 读取。
 
-## Development
+## 开发
 
-- [plugins/usage-meter/](plugins/usage-meter/) holds the plugin: `hooks/register.tsx` (the mod), `lib/` (the shared core), `cli/` (the report), `scripts/summarize.ts` (the mod's helper for large transcripts) and `tests/`.
-- [test/core.test.ts](test/core.test.ts) holds the core's unit tests: `npm test`. The mod's own tests run in Claude Code's test kit: `claude plugin test plugins/usage-meter`. `claude plugin validate .` checks the marketplace file, the manifest and the hooks module.
-- To run the meter from your clone, add the clone as a marketplace and install from it: Claude Code then reads the plugin straight from the folder, and `/reload-plugins` picks up an edit.
+- [plugins/usage-meter/](plugins/usage-meter/) 存放插件：`hooks/register.tsx`（模组）、`lib/`（共享核心）、`cli/`（报告）、`scripts/summarize.ts`（模组处理大转录的助手）和 `tests/`。
+- [test/core.test.ts](test/core.test.ts) 是核心的单元测试：`npm test`。模组自身的测试在 Claude Code 的测试套件里运行：`claude plugin test plugins/usage-meter`。`claude plugin validate .` 检查市场文件、清单和 hooks 模块。
+- 想从你的克隆运行用量计：把克隆添加为市场并从它安装，Claude Code 就会直接从该目录读取插件，`/reload-plugins` 会拾取修改。
 
   ```bash
-  claude plugin marketplace add <path to your clone>
+  claude plugin marketplace add <你的克隆路径>
   ```
 
   ```bash
   claude plugin install usage-meter@claude-token-usage
   ```
 
-- [docs/DESIGN.md](docs/DESIGN.md) records the decisions made while building this: how a message's usage is split, how cold caches are judged, how transcripts are read.
-- [scripts/history-stats.ts](scripts/history-stats.ts) is `npm run stats`. [scripts/sync-dev-mod.mjs](scripts/sync-dev-mod.mjs) copies the plugin into one session's mods folder while developing a change there.
+- [docs/DESIGN.md](docs/DESIGN.md) 记录了构建过程中的决定：一条消息的用量如何拆分、冷缓存如何判定、转录如何读取。
+- [scripts/history-stats.ts](scripts/history-stats.ts) 就是 `npm run stats`。[scripts/sync-dev-mod.mjs](scripts/sync-dev-mod.mjs) 在开发时把插件复制到某个会话的 mods 目录。
 
-## License
+## 许可证
 
-MIT. See [LICENSE](LICENSE).
+MIT。见 [LICENSE](LICENSE)。
+
+本项目基于 [NessDan/claude-token-usage](https://github.com/NessDan/claude-token-usage) 修改：修复统计问题并改为中文界面。

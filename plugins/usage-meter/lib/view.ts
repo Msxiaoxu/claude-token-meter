@@ -65,7 +65,7 @@ function detailOf(rep: ExchangeReport, unknownWrites: Ttl): MeterReq[] {
   }
   if (mains.length > MAX_DETAIL_MAIN) {
     const rest = mains.slice(MAX_DETAIL_MAIN)
-    out.push(aggregate(rest, 'main', `${rest.length} more requests`, unknownWrites))
+    out.push(aggregate(rest, 'main', `其余 ${rest.length} 次请求`, unknownWrites))
   }
   const byAgent = new Map<string, Req[]>()
   for (const r of reqs) {
@@ -89,7 +89,7 @@ function detailOf(rep: ExchangeReport, unknownWrites: Ttl): MeterReq[] {
       uncached: rest.reduce((s, x) => s + (x.uncached ?? 0), 0),
       out: rest.reduce((s, x) => s + x.out, 0),
       usd: rest.reduce((s, x) => s + x.usd, 0),
-      agent: `${rest.length} more agents`,
+      agent: `其余 ${rest.length} 个代理`,
       count: rest.reduce((s, x) => s + (x.count ?? 1), 0),
     })
   }
@@ -217,13 +217,14 @@ export function reqOfLastMain(m: MeterLastMain | undefined, ttl: Ttl): Req | und
  * What the session's own requests cost, by the minute, over the ledger's last
  * KEEP_MS: for the weekly-share ledger. Requests from lines another session
  * wrote (a fork's copied history) are that session's and stay out, so no
- * request is counted in two chats' ledgers.
+ * request is counted in two chats' ledgers. A request's dollars go to the
+ * minute it was sent in, as a live one does.
  */
 function ownSpend(parsed: ParsedTranscript, ownSession: string | undefined, now: number): SpendSeries {
   const items: { at: number; usd: number }[] = []
   const add = (r: Req) => {
     if (ownSession && r.session && r.session !== ownSession) return
-    items.push({ at: r.at, usd: requestCost(r, priceFor) })
+    items.push({ at: r.sentAt ?? r.at, usd: requestCost(r, priceFor) })
   }
   for (const r of parsed.preamble) add(r)
   for (const ex of parsed.exchanges) for (const r of ex.reqs) add(r)
@@ -257,8 +258,7 @@ export function buildTranscriptView(parsed: ParsedTranscript, ttlFallback: Ttl, 
   const lm = lastMainOfReq(report.lastMain)
   if (lm) view.lastMain = lm
   if (parsed.compactedAt !== undefined) view.compactedAt = parsed.compactedAt
-  const estimated = report.reports.reduce((s, r) => s + r.estimatedRequests, 0)
-  if (estimated) view.estimatedRequests = estimated
+  if (report.estimatedRequests) view.estimatedRequests = report.estimatedRequests
   view.spend = encodeSpend(ownSpend(parsed, ownSession, now))
   return view
 }
@@ -283,7 +283,7 @@ export function isCovered(l: LiveExchange, mark: number): boolean {
  */
 export function reqOfLive(r: LiveReq, sessionTtl: Ttl): Req {
   const ttl: Ttl = r.kind === 'main' ? sessionTtl : '5m'
-  return {
+  const req: Req = {
     key: r.key,
     at: r.at,
     model: r.model,
@@ -299,6 +299,10 @@ export function reqOfLive(r: LiveReq, sessionTtl: Ttl): Req {
       output: r.output,
     },
   }
+  if (r.fast) req.fast = true
+  if (r.geo) req.geo = r.geo
+  if (r.webSearches) req.webSearches = r.webSearches
+  return req
 }
 
 /** A row for usage no message of yours set off (a compaction's summary request). */
@@ -309,7 +313,7 @@ function backgroundRow(r: LiveReq, ttl: Ttl): MeterRow {
     id: `bg-${r.key}`,
     n: 0,
     at: r.at,
-    prompt: r.kind === 'compact' ? 'Compaction: Claude summarized the conversation' : 'Background request',
+    prompt: r.kind === 'compact' ? '压缩：Claude 总结了对话' : '后台请求',
     origin: 'background',
     you: 0,
     claude: usd,
@@ -345,6 +349,50 @@ export function freshLive(base: MeterView | null, live: readonly LiveExchange[])
     .filter(l => l.reqs.length > 0)
 }
 
+/** Whether the transcript already holds this request: a main one sent before its newest, an agent's finished before the read. */
+function heldByTranscript(r: LiveReq, mark: number, readAt: number): boolean {
+  return r.kind === 'main' ? r.at < mark : r.end !== undefined && r.end <= readAt
+}
+
+/** Whether the transcript (the base view) already holds every request of a live exchange. */
+export function liveHeld(l: LiveExchange, base: MeterView | null): boolean {
+  if (!base || base.source !== 'transcript') return false
+  const mark = base.lastMain?.at ?? -Infinity
+  const readAt = base.builtAt
+  return l.reqs.every(r => heldByTranscript(r, mark, readAt))
+}
+
+/**
+ * Live exchanges the transcript holds in part (the pane opened mid-turn, or a
+ * turn that ended while the file lagged), with the requests it does not hold
+ * yet. Their rows are in the base view; `withLive` adds these requests to them
+ * rather than dropping the turn or counting its first part twice.
+ */
+export function continuingLive(base: MeterView | null, live: readonly LiveExchange[]): LiveExchange[] {
+  if (!base || base.source !== 'transcript') return []
+  const mark = base.lastMain?.at ?? -Infinity
+  const readAt = base.builtAt
+  const out: LiveExchange[] = []
+  for (const l of live) {
+    if (!isCovered(l, mark)) continue
+    const reqs = l.reqs.filter(r => !heldByTranscript(r, mark, readAt))
+    if (reqs.length) out.push({ ...l, reqs })
+  }
+  return out
+}
+
+/** The row a continuing live exchange belongs to: the newest one with its prompt, started when the turn started. */
+function continuationRow(l: LiveExchange, rows: readonly MeterRow[]): number {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i]!
+    if (row.origin === 'background' || row.n === 0 || row.live || row.inTurn) continue
+    if (row.prompt !== l.prompt) continue
+    if (l.at - row.at < -60_000 || l.at - row.at > 10 * 60_000) continue
+    return i
+  }
+  return -1
+}
+
 /**
  * This chat's spend by the minute, for the weekly-share ledger: the
  * transcript's own requests (the base view's `spend`), each live request it
@@ -362,8 +410,7 @@ export function chatSpend(base: MeterView | null, live: readonly LiveExchange[],
   const add = (r: LiveReq) => items.push({ at: r.at, usd: requestCost(reqOfLive(r, ttl), priceFor, ttl) })
   for (const l of live) {
     for (const r of l.reqs) {
-      const held = r.kind === 'main' ? r.at < mark : r.end !== undefined && r.end <= readAt
-      if (!held) add(r)
+      if (!heldByTranscript(r, mark, readAt)) add(r)
     }
   }
   for (const x of extras) add(x)
@@ -402,12 +449,69 @@ export function withLive(
       reqs: l.reqs.map(r => reqOfLive(r, ttl)),
     }))
     const seed = reqOfLastMain(base?.lastMain, ttl)
-    const report = analyzeSession(exchanges, { price: priceFor, ttl, unknownWrites: ttl }, seed ? [seed] : [])
+    const report = analyzeSession(exchanges, { price: priceFor, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
     report.reports.forEach((rep, i) => {
       rows.push(toRow(rep, { live: true, open: !!fresh[i]?.open, detail: true, unknownWrites: ttl }))
     })
     totals = addTotals(totals, totalsOf(report))
     lastMain = lastMainOfReq(report.lastMain) ?? lastMain
+  }
+  // A turn the transcript holds only in part: add its newer requests to its
+  // row (they are Claude's side of the same message), judged against the
+  // transcript's last request. Without this the running row would lose its
+  // later requests until the next read.
+  for (const l of continuingLive(base, live)) {
+    const idx = continuationRow(l, rows)
+    if (idx < 0) continue
+    const row = rows[idx]!
+    const ex: Exchange = {
+      id: l.id,
+      n: row.n,
+      prompt: l.prompt,
+      origin: l.origin,
+      at: l.at,
+      endAt: l.endAt,
+      isOpen: l.open,
+      reqs: l.reqs.map(r => reqOfLive(r, ttl)),
+    }
+    const seed = reqOfLastMain(base?.lastMain, ttl)
+    const srep = analyzeSession([ex], { price: priceFor, ttl, unknownWrites: ttl, countPreamble: false }, seed ? [seed] : [])
+    const rep = srep.reports[0]
+    if (!rep) continue
+    const mid = rep.coldLater.filter(c => c.thread === 'main').map(c => (c.reason ? { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd, reason: c.reason } : { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd }))
+    if ((rep.cache.state === 'cold' || rep.cache.state === 'partial') && rep.cache.penaltyUsd > 0) {
+      const c = rep.cache
+      mid.unshift(c.reason ? { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd, reason: c.reason } : { idleMs: c.idleMs ?? 0, rewritten: c.rewritten, penalty: c.penaltyUsd })
+    }
+    const agentColds = rep.coldLater.filter(c => c.thread === 'agent')
+    const agentUsd = agentColds.reduce((s, c) => s + c.penaltyUsd, 0)
+    rows[idx] = {
+      ...row,
+      live: true,
+      ...(l.open ? { open: true } : {}),
+      claude: row.claude + rep.total.usd,
+      total: row.total + rep.total.usd,
+      out: row.out + rep.total.tokens.output,
+      tokens: row.tokens + totalTokens(rep.total.tokens),
+      mainReqs: row.mainReqs + rep.claude.mainRequests,
+      agentReqs: row.agentReqs + rep.claude.agentRequests,
+      agents: row.agents + rep.claude.agents,
+      advisorReqs: row.advisorReqs + rep.claude.advisorRequests,
+      penalty: row.penalty + rep.penaltyUsd,
+      midTurn: [...row.midTurn, ...mid],
+      agentCold: { count: row.agentCold.count + agentColds.length, penalty: row.agentCold.penalty + agentUsd },
+    }
+    totals = {
+      ...totals,
+      usd: totals.usd + rep.total.usd,
+      claude: totals.claude + rep.total.usd,
+      penalty: totals.penalty + rep.penaltyUsd,
+      tokens: totals.tokens + totalTokens(rep.total.tokens),
+      requests: totals.requests + rep.total.requests,
+      midTurnCold: totals.midTurnCold + mid.length,
+      agentCold: totals.agentCold + agentColds.length,
+    }
+    lastMain = lastMainOfReq(srep.lastMain) ?? lastMain
   }
   if (extras.length) {
     const firstAt = rows.length ? rows[0]!.at : -Infinity
