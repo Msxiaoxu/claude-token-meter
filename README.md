@@ -16,7 +16,7 @@ Claude Code 自带的 `/usage` 显示会话合计，桌面应用显示上下文�
 - **命令行报告**：读取你电脑上已有的对话，输出终端表格或 HTML 页面。
 
 <p align="center"><img src="docs/images/usage-pane.png" width="400" alt="用量计的面板：顶部是供应商与模型两行选择，右边是忙闲时徽标，下面依次是本对话合计、近 14 天日历、每周限额、缓存倒计时和每条消息的费用图"></p>
-<p align="center"><sub>面板布局示意（旧版截图，当前界面已是中文与人民币）。示例数据来自 <code>/token-meter demo</code>。</sub></p>
+<p align="center"><sub>按 0.6.0 的实际排布绘制的布局示意（非截图），数字与 <code>/token-meter demo</code> 的示例数据一致。</sub></p>
 
 ## 安装
 

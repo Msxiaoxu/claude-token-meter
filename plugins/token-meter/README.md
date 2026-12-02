@@ -11,6 +11,11 @@
 
 ## 界面
 
+<p align="center"><img src="docs/images/usage-pane.png" width="330" alt="面板：供应商与模型两行选择、本对话合计与拆分条、近 14 天日历、每周限额、缓存倒计时、每条消息的费用柱状图，以及每条消息的 token 数与金额"></p>
+<p align="center"><sub>按 0.6.0 的实际排布绘制的布局示意（非截图），数字与 <code>/token-meter demo</code> 的示例数据一致。</sub></p>
+
+命令行报告是同一套核心的另一张脸：
+
 <p align="center"><img src="docs/images/cli-report.png" width="640" alt="命令行 HTML 报告：顶部是本次会话的合计、你与 Claude 各花了多少、过期缓存损失、下一条消息的成本，中间是每条消息的费用柱状图，下面是逐条消息的明细表"></p>
 
 命令行报告（`npm run report -- --html`）读的是同一套核心：同样的 token、同样的价目表、同样的人民币。
