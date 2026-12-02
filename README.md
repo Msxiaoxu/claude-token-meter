@@ -1,6 +1,10 @@
-# Claude 用量计
+# Token 用量计（token-meter）
 
 看清 Claude Code 里**每一条消息**用了多少用量：你的消息，以及 Claude 的回复。它还把提示缓存显示出来，让你在发送之前就知道，回到一段旧对话为什么可能吃掉你一大块限额。
+
+> **关于改名：** 这个插件原来是 NessDan 的 `claude-token-usage`，中文版由 Msxiaoxu 维护。因为原名字已被上游占用，
+> 本项目改名为 **`token-meter`**：市场 `claude-token-meter`、插件 id `token-meter`、命令 `/token-meter`。
+> 老用户请先卸掉旧的 `usage-meter@claude-token-usage`，再按下面的步骤装新的。
 
 Claude Code 自带的 `/usage` 显示会话合计，桌面应用显示上下文和套餐限额圆环；两者都不按消息拆分。这个工具会：每条消息一行，显示它的 API 等价美元和占每周限额的比例，标出过期的缓存，展开还能看到背后的 token。
 
@@ -112,6 +116,8 @@ claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
   | 首条 | 会话的第一条消息 |
 
 ## 命令行报告
+
+![命令行 HTML 报告：顶部是本次会话的合计、你与 Claude 各花了多少、过期缓存损失、下一条消息的成本，中间是每条消息的费用柱状图，下面是逐条消息的明细表](docs/images/cli-report.png)
 
 克隆本仓库，然后在仓库目录中：
 
