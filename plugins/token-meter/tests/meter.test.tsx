@@ -10,7 +10,7 @@ const PANE = {
   component: 'Pane',
   requestId: 'token-meter',
   props: {
-    title: '用量计',
+    title: '用量统计',
     isFocused: false,
     bodyColumns: 60,
     placement: 'dock',

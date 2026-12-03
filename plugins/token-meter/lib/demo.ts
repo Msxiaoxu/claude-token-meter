@@ -15,7 +15,7 @@ export type DemoPane = { view: MeterView; calib: WeeklyState; measure: MeasureSt
 
 /** The made-up chat's messages: what was asked, what it cost, and how much of that was your message. */
 const MESSAGES: { prompt: string; total: number; you: number; reqs: number; agentReqs?: number; agents?: number }[] = [
-  { prompt: '勾画一个按消息统计的用量计', total: 12.4, you: 0.9, reqs: 14 },
+  { prompt: '勾画一个按消息统计的面板', total: 12.4, you: 0.9, reqs: 14 },
   { prompt: '把每条消息拆成你与 Claude 两部分', total: 8.6, you: 0.7, reqs: 9 },
   { prompt: '画出费用图表', total: 31.2, you: 1.6, reqs: 22, agentReqs: 18, agents: 2 },
   { prompt: '为什么那条这么贵？', total: 46.8, you: 21.0, reqs: 16 },

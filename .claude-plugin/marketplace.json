@@ -1,6 +1,6 @@
 {
   "name": "claude-token-meter",
-  "description": "Claude Code 的按消息用量计：你的消息与 Claude 的回复、提示缓存和套餐限额。",
+  "description": "Claude Code 的按消息用量统计：输入与输出、提示缓存、每周限额，以及按日期和时段筛选。",
   "owner": {
     "name": "Msxiaoxu"
   },
@@ -8,7 +8,7 @@
     {
       "name": "token-meter",
       "source": "./plugins/token-meter",
-      "description": "显示每条消息用了多少用量：你的消息与 Claude 的回复、提示缓存倒计时和空闲惩罚。"
+      "description": "逐条统计每条消息的用量：输入与输出、缓存倒计时与过期损失，支持按日期和时段筛选、切换价目表。"
     }
   ]
 }

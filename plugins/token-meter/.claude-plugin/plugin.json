@@ -1,7 +1,7 @@
 {
   "name": "token-meter",
   "version": "0.6.0",
-  "description": "显示每条消息用了多少用量：你的消息与 Claude 的回复，以 token、API 等价美元和套餐限额点数计，并带缓存倒计时和空闲惩罚。",
+  "description": "逐条统计 Claude Code 每条消息的用量：输入与输出各用了多少 token、折成 API 等价人民币，标出缓存过期造成的损失；可按日期与时段筛选，并显示每条消息实际使用的模型。",
   "author": {
     "name": "Msxiaoxu"
   },

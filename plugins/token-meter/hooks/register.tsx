@@ -76,7 +76,7 @@ import {
 } from '../lib/weekly.ts'
 
 const PANE = 'token-meter'
-const TITLE = '用量计'
+const TITLE = '用量统计'
 /** $.fs.read takes files up to 4 MiB. */
 const READ_LIMIT = 4_000_000
 /** Past this much transcript text the Node helper does the reading. */
@@ -292,7 +292,7 @@ function addLive(s: LiveState, req: LiveReq, runningTurn: string | undefined, st
       exchanges.push({
         id,
         at: req.at,
-        prompt: req.kind === 'main' ? '（用量计加载时已在运行的一轮）' : '后台代理仍在工作',
+        prompt: req.kind === 'main' ? '（用量统计加载时已在运行的一轮）' : '后台代理仍在工作',
         origin: req.kind === 'main' ? 'continue' : 'background',
         open: false,
         partial: true,
@@ -1457,7 +1457,7 @@ export const register: Register = on => {
     $.clock.after(50, () => {
       void refresh($)
     })
-    return { text: '用量计已打开。' }
+    return { text: '用量统计已打开。' }
   })
 
   // ---------------------------------------------------------------- the pane
@@ -2449,10 +2449,10 @@ export const register: Register = on => {
               {weeklyNote(calib, now)}
             </Text>
             <Text size="caption" dimColor>
-              当用量计看不到的东西也在使用你的账户时，估算会偏高：claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量计的对话（在那里运行 /reload-plugins）。每条消息实测的变化在其详情中。
+              当用量统计看不到的东西也在使用你的账户时，估算会偏高：claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量统计的对话（在那里运行 /reload-plugins）。每条消息实测的变化在其详情中。
             </Text>
             <Text size="caption" dimColor>
-              每周限额按对话拆分你的一周：本对话、这台电脑上运行此版本用量计的其他每个对话（按标题），以及未知——读数移动了但没有任何对话能解释的部分：未加载此版本的其他对话（在那里运行 /reload-plugins）、claude.ai、手机、另一台电脑。估算就绪前，改为列出每个对话本周的金额。
+              每周限额按对话拆分你的一周：本对话、这台电脑上运行此版本用量统计的其他每个对话（按标题），以及未知——读数移动了但没有任何对话能解释的部分：未加载此版本的其他对话（在那里运行 /reload-plugins）、claude.ai、手机、另一台电脑。估算就绪前，改为列出每个对话本周的金额。
             </Text>
             {view.estimatedRequests ? (
               <Text size="caption" dimColor>
