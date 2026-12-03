@@ -19,6 +19,8 @@
 
 import { fromCny } from './money.ts'
 import type { PricedRates, PriceQuery, Rates } from './usage.ts'
+import { isCnHoliday } from './holidays.ts'
+export { holidayDataCovers, HOLIDAY_FIRST_YEAR, HOLIDAY_LAST_YEAR, HOLIDAY_PAPERS, HOLIDAY_SOURCE, CN_MAKEUP_WORKDAYS } from './holidays.ts'
 
 type Entry = {
   /** The model id, normalized (see normalizeModel). */
@@ -211,44 +213,28 @@ const DEEPSEEK_IDS: Record<string, DeepSeekTier> = {
   'deepseek-reasoner': 'pro',
 }
 
-/**
- * Chinese public holidays in 2026 (Beijing dates), per the State Council
- * notice of 2025-11-04. DeepSeek charges off-peak for the whole of these days,
- * weekends included in the ranges. Add the next year's dates here.
- */
-const CN_HOLIDAY_RANGES: readonly [string, string][] = [
-  ['2026-01-01', '2026-01-03'], // 元旦
-  ['2026-02-15', '2026-02-23'], // 春节
-  ['2026-04-04', '2026-04-06'], // 清明
-  ['2026-05-01', '2026-05-05'], // 劳动节
-  ['2026-06-19', '2026-06-21'], // 端午
-  ['2026-09-25', '2026-09-27'], // 中秋
-  ['2026-10-01', '2026-10-07'], // 国庆
-]
+// Public holidays now live in lib/holidays.ts. They are regenerated from
+// holiday-cn (MIT, no API key, transcribed from the State Council notices) by
+// `node plugins/token-meter/scripts/fetch-holidays.mjs`. DeepSeek charges
+// off-peak for the whole of every day off, weekends included in the blocks.
+// Past the last published year the pane warns instead of silently guessing.
 
-const CN_HOLIDAYS: ReadonlySet<string> = (() => {
-  const days = new Set<string>()
-  const day = 86_400_000
-  for (const [from, to] of CN_HOLIDAY_RANGES) {
-    const end = Date.parse(`${to}T00:00:00Z`)
-    for (let t = Date.parse(`${from}T00:00:00Z`); t <= end; t += day) {
-      days.add(new Date(t).toISOString().slice(0, 10))
-    }
-  }
-  return days
-})()
-
-/** The Beijing calendar date of an instant, as YYYY-MM-DD. */
+/** The Beijing calendar date of an instant, as YYYY-MM-DD. A bad transcript
+ * timestamp falls back to the epoch instead of throwing out of the pricer. */
 export function beijingDate(at: number): string {
-  return new Date(at + 8 * 3_600_000).toISOString().slice(0, 10)
+  if (!Number.isFinite(at)) return '1970-01-01'
+  const d = new Date(at + 8 * 3_600_000)
+  return Number.isNaN(d.getTime()) ? '1970-01-01' : d.toISOString().slice(0, 10)
 }
 
 /** Whether DeepSeek bills this instant at its peak rate. */
 export function isPeak(at: number): boolean {
+  if (!Number.isFinite(at)) return false
   const d = new Date(at)
+  if (Number.isNaN(d.getTime())) return false
   const day = d.getUTCDay()
   if (day === 0 || day === 6) return false
-  if (CN_HOLIDAYS.has(beijingDate(at))) return false
+  if (isCnHoliday(beijingDate(at))) return false
   const h = d.getUTCHours()
   return (h >= 1 && h < 4) || (h >= 6 && h < 10)
 }
@@ -256,13 +242,18 @@ export function isPeak(at: number): boolean {
 /** When the next peak/off-peak switch happens, and which state begins then. */
 export function nextSwitch(at: number): { at: number; peak: boolean } {
   const hour = 3_600_000
+  if (!Number.isFinite(at)) return { at: 0, peak: false }
   const now = isPeak(at)
   let t = Math.floor(at / hour) * hour + hour
-  // At worst a long holiday: a week of hourly checks is cheap and always lands.
-  for (let i = 0; i < 24 * 10; i++, t += hour) {
+  // A Spring Festival block plus its weekends can run past 10 days (the 2027
+  // one reaches +253h). Scan 20 days so a real switch is always found. If we
+  // somehow still cannot find one, keep the current state instead of inventing
+  // a flip: the caller shows this as a countdown, and a fabricated `peak` is
+  // worse than an honest "no change known".
+  for (let i = 0; i < 24 * 20; i++, t += hour) {
     if (isPeak(t) !== now) return { at: t, peak: !now }
   }
-  return { at: at + 7 * 24 * hour, peak: !now }
+  return { at: at + 24 * 20 * hour, peak: now }
 }
 
 /** DeepSeek's rates for one request, at `at`: hit/miss input, output, doubled in peak hours. */

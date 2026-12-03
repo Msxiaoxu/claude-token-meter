@@ -88,9 +88,14 @@ test('a message shows on the pane with what it used, on desktop and terminal', a
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: /Rename the chat please/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^你 ¥/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /^Claude ¥/ })).toBeDefined()
-    expect(await ui.find({ type: 'Text', text: /API 等价/ })).toBeDefined()
+    // The legend uses the plain words input / output, not "你 / Claude".
+    expect(await ui.find({ type: 'Text', text: /^输入 ¥/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^输出 / })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^API 等价/ })).toBeDefined()
+    // The chat's message and token counts are body-size headline figures.
+    expect(await ui.find({ type: 'Text', text: /^\d+ 条消息 · [\d.]+M tokens$/ })).toBeDefined()
+    // The filter reports tokens beside the money, not only a price.
+    expect(await ui.find({ type: 'Text', text: /^[\d.]+[kM]? tokens$/ })).toBeDefined()
     // The weekly window moved 0.4 points while the turn ran: shown beside the message's cost.
     expect(await ui.find({ type: 'Text', text: /^\+0\.4%$/ })).toBeDefined()
     expect(await ui.find({ type: 'Text', text: /^每周$/ })).toBeDefined()
@@ -208,6 +213,14 @@ test('a turn a background task started after the cache lapsed is not blamed on y
   await clock.advance(1_500)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // A background notice is not a message you sent: its row stays out of the
+  // list until "含后台通知" is pressed. Its spend is still in the totals above,
+  // and the chart's hover preview may still name it, so check for its row's
+  // details button rather than the prompt text.
+  expect(await ui.find({ key: 'toggle-t2' })).toBeUndefined()
+  await ui.press({ key: 'msg-machine' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /Workflow "Review" completed/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /缓存已过期（Claude 上次请求 3小时 后）/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /离开/ })).toBeUndefined()
@@ -269,7 +282,7 @@ test('an agent still working after its message was read from the transcript is n
     // drain
   }
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 2_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/Claude ¥[0-9.]+（1 次请求 · /)
+  expect(done.text).toMatch(/输出 ¥[0-9.]+（1 次请求 · /)
   expect(/代理/.test(done.text)).toBe(false)
 
   // Until the next read, the pane shows the agent's step on a row of its own, never running.
@@ -318,8 +331,8 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/^用量：你 ¥/)
-  expect(done.text).toMatch(/Claude ¥/)
+  expect(done.text).toMatch(/^用量：输入 ¥/)
+  expect(done.text).toMatch(/输出 ¥/)
   expect(done.text).toMatch(/每周 \+0\.2%/)
 
   await $.command.run({ command: 'token-meter', args: 'notes-off' } as never)
@@ -526,7 +539,12 @@ test('a notice the app writes into the chat is labelled as one, not shown as typ
   await $.turn.start({ text: notice, turnId: 't1' })
   await runStep($ as never, 't1', 0)
   await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // An app notice is not a message you sent: ask for notices to see it.
+  expect(await ui.find({ type: 'Text', text: /^Claude 启动的会话有了回音$/ })).toBeUndefined()
+  await ui.press({ key: 'msg-machine' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^Claude 启动的会话有了回音$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /side-sessions-event/ })).toBeUndefined()
   await ui.unmount()
@@ -655,9 +673,39 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
   expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('Pro')
   expect(await ui.find({ type: 'Text', text: /^API 等价 · Flash$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^(● 忙时 ×2|○ 闲时) · .+后转(忙时|闲时)$/ })).toBeDefined()
-  // The calendar names its window; the strip itself is an Svg on desktop.
-  expect(await ui.find({ type: 'Text', text: /^近 14 天$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^本对话合计 ¥/ })).toBeDefined()
+  // The time filter names its window: this chat's whole spend, not the rows
+  // the pane keeps. Its default pick is today, every hour of it. The header no
+  // longer repeats the whole-chat total — the price cards above already show
+  // it — so only the filter's own readout below carries money.
+  expect(await ui.find({ type: 'Text', text: /^按时间筛选$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^本对话合计 ¥/ })).toBeUndefined()
+  const kOf = (ms: number): string => {
+    const d = new Date(ms)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  }
+  const today = kOf(NOW)
+  const num = String(+today.slice(8)).padStart(2, '0')
+  // No dot beside any number: today is marked only by its warm background,
+  // weekdays are bare, and empty slots are blank. The calendar shows only the
+  // date — no money under each day — inside the seven vertical columns.
+  expect((await ui.find({ key: `tf-day-${today}` }))?.props.label).toBe(num)
+  expect(await ui.find({ key: `tf-day-amt-${today}` })).toBeUndefined()
+  expect((await ui.find({ key: 'tf-weekday-一' }))?.props.label).toBe('一')
+  expect((await ui.find({ key: 'tf-empty-0-0' }))?.props.label).toBe(' ')
+  // The readout names the pick: the whole day, every hour, until told otherwise.
+  const zh = `${+today.slice(5, 7)} 月 ${+today.slice(8)} 日`
+  expect(await ui.find({ type: 'Text', text: `${zh} · 00:00 – 24:00` })).toBeDefined()
+  // The selected window's money is the big readout in the filter (tf-amt).
+  // Prefer that node; fall back to the whole filter tree on runtimes that don't
+  // expose a Text's key. Either way the figure moves with the chosen price table.
+  const totalText = async (): Promise<string> => {
+    const amt = await ui.find({ key: 'tf-amt' })
+    if (amt) return JSON.stringify(amt.children ?? [])
+    return JSON.stringify((await ui.find({ key: 'filter' }))?.children ?? [])
+  }
+  const inputText = async (): Promise<string> => JSON.stringify((await ui.find({ type: 'Text', text: /^输入 ¥/ }))?.children ?? [])
+  const flashTotal = await totalText()
+  const flashInput = await inputText()
 
   // Picking a model keeps the vendor and moves the selected bracket.
   await ui.press({ key: 'deepseek-pro' })
@@ -665,6 +713,14 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('[Pro]')
   expect(await ui.find({ type: 'Text', text: /^API 等价 · Pro$/ })).toBeDefined()
+  // The filter's whole-chat total is priced with the plan now selected: going
+  // Flash -> Pro moves it. Tokens are a count, so they stay put.
+  const proTotal = await totalText()
+  expect(proTotal === flashTotal).toBe(false)
+  // The pane's own money is re-read under the new model too, not just the
+  // filter: the input/output split above moves with the selected price table.
+  expect((await inputText()) !== flashInput).toBe(true)
+  expect(await ui.find({ type: 'Text', text: /^[\d.]+[kM]? tokens$/ })).toBeDefined()
 
   // Picking the other vendor lands on its one table.
   await ui.press({ key: 'vendor-claude' })
@@ -683,10 +739,130 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
 
   // Every message carries its tokens in millions beside the money.
   expect(await ui.find({ type: 'Text', text: /^[\d.]+M$/ })).toBeDefined()
+
+  // Picking hours: toggling the hour the request ran in narrows the readout to
+  // it, untoggling it empties the filter. The state survives a remount.
+  const hour = String(new Date(NOW + 2_000).getHours()).padStart(2, '0')
+  await ui.press({ key: 'tf-hm-pick' })
+  await ui.press({ key: `tf-h-${hour}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${zh} · 1 个小时（${hour} 时）` })).toBeDefined()
+  await ui.press({ key: `tf-h-${hour}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${zh} · 点小时选择` })).toBeDefined()
+
+  // A continuous span takes two presses; the press after a finished span erases
+  // the old time and starts a fresh one instead of extending it.
+  await ui.press({ key: 'tf-hm-span' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tf-h-09' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${zh} · 起点 09:00，点终点` })).toBeDefined()
+  await ui.press({ key: 'tf-h-17' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${zh} · 09:00 – 18:00` })).toBeDefined()
+  await ui.press({ key: 'tf-h-20' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${zh} · 起点 20:00，点终点` })).toBeDefined()
+
+  // The message list defaults to all days and the newest few; both the day
+  // filter and "显示全部消息" survive a remount.
+  expect((await ui.find({ key: 'msg-t-all' }))?.props.label).toBe('[全部]')
+  await ui.press({ key: 'msg-t-today' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'msg-t-today' }))?.props.label).toBe('[今天]')
+  await ui.press({ key: 'msg-all' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'msg-all' }))?.props.label).toBe('只看最近')
+  // "指定日" follows the calendar's picked day; the fixed filters stay put.
+  await ui.press({ key: 'msg-t-picked' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'msg-t-picked' }))?.props.label).toBe('[指定日]')
+  expect((await ui.find({ key: 'msg-t-all' }))?.props.label).toBe('全部')
   await ui.unmount()
 
-  // The terminal draws no Svg: the calendar gives way, the rest stays.
+  // The terminal draws no Svg: the filter gives way to a text bar, the rest stays.
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await term.find({ type: 'Text', text: /^近 14 天$/ })).toBeDefined()
+  expect(await term.find({ type: 'Text', text: /^按时间筛选$/ })).toBeDefined()
   await term.unmount()
+})
+
+test('a row names its model, can show its full text, and a model switch says so at once', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  const toasts: string[] = []
+  engine(on, [WARM], [[]], toasts)
+  chatAt(on, 'sess-own')
+
+  await $.turn.start({ text: 'please rewrite the whole release notes', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Each row names the model that actually ran it, independent of the price
+  // table chosen above. This exchange ran on Opus 5.5.
+  expect(await ui.find({ type: 'Text', text: /^#1 · .*Opus 5\.5/ })).toBeDefined()
+  // "显示更多消息" is its own toggle, separate from 详情: it starts closed,
+  // opens the stored prompt (the transcript keeps a 200-char preview, so this
+  // is "more", not the literal full text), and that state survives a remount.
+  expect((await ui.find({ key: 'toggle-full-t1' }))?.props.label).toBe('显示更多消息')
+  expect(await ui.find({ key: 'full-t1' })).toBeUndefined()
+  await ui.press({ key: 'toggle-full-t1' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'toggle-full-t1' }))?.props.label).toBe('收起更多消息')
+  expect(await ui.find({ key: 'full-t1' })).toBeDefined()
+  // Switching a model announces the reprice immediately (a toast), instead of
+  // silently switching only after the slow recalculation has finished.
+  await ui.press({ key: 'deepseek-pro' })
+  expect(toasts.some(t => /^正在按 Pro 重新计算价格…/.test(t))).toBe(true)
+  await ui.unmount()
+})
+
+test('switching models reprices transcript history too, not just live rows', async ($, on) => {
+  // The real case: the chat's older messages live in the transcript view,
+  // not in the live list. Their money must move with the selected model.
+  const T = Date.UTC(2026, 11, 3, 9, 0, 0)
+  const clock = mock.clock(on, { now: T })
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const MAIN = 'C:/cfg/projects/C--proj/sess-hist.jsonl'
+  const cc = (u: Usage) => ({ input_tokens: u.input_tokens, output_tokens: u.output_tokens, cache_read_input_tokens: u.cache_read_input_tokens, cache_creation_input_tokens: u.cache_creation_input_tokens, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: u.cache_creation_input_tokens } })
+  const transcript = [
+    { type: 'user', uuid: 'u1', timestamp: iso(T), sessionId: 'sess-hist', origin: { kind: 'human' }, message: { role: 'user', content: 'an old message' } },
+    { type: 'assistant', uuid: 'a1', timestamp: iso(T + 1_500), requestId: 'r1', message: { id: 'm1', model: WARM.model, role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'an old reply' }], usage: cc(WARM) } },
+  ].map(o => JSON.stringify(o)).join('\n')
+  engine(on, [WARM], [[]])
+  const np = (p: string) => p.split(String.fromCharCode(92)).join('/')
+  on('session.id', () => ({ value: 'sess-hist' }))
+  on('session.root', () => ({ value: 'C:/proj' }))
+  on('session.cwd', () => ({ value: 'C:/proj' }))
+  on('env.get', (_: unknown, e: { name: string }) => ({ value: e.name === 'CLAUDE_CONFIG_DIR' ? 'C:/cfg' : undefined }))
+  on('fs.exists', (_: unknown, e: { path: string }) => ({ value: np(e.path) === MAIN }))
+  on('fs.stat', (_: unknown, e: { path: string }) => (np(e.path) === MAIN ? { value: { kind: 'file', size: transcript.length, mtimeMs: 0, isLink: false } } : { deny: 'missing' }))
+  on('fs.read', (_: unknown, e: { path: string }) => (np(e.path) === MAIN ? { value: transcript } : { deny: 'missing' }))
+  on('ui.log', () => ({ value: undefined }))
+
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+  await clock.advance(2_000)
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const inputText = async (): Promise<string> => JSON.stringify((await ui.find({ type: 'Text', text: /^输入 ¥/ }))?.children ?? [])
+  const flash = await inputText()
+  expect(flash).not.toBe('[]')
+  await ui.press({ key: 'deepseek-pro' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'deepseek-pro' }))?.props.label).toBe('[Pro]')
+  expect(await inputText()).not.toBe(flash)
+  await ui.unmount()
 })

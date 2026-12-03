@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { htmlReport } from '../plugins/token-meter/cli/html-report.ts'
-import { deepseekRates, isPeak, nextSwitch, normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { beijingDate, deepseekRates, holidayDataCovers, HOLIDAY_LAST_YEAR, isPeak, nextSwitch, normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
+import { chartSlots, miniChartSvg } from '../plugins/token-meter/lib/chart.ts'
+import { isCnHoliday } from '../plugins/token-meter/lib/holidays.ts'
 import { setActivePlan } from '../plugins/token-meter/lib/plan.ts'
 import { parseTranscript } from '../plugins/token-meter/lib/transcript.ts'
 import type { Req } from '../plugins/token-meter/lib/usage.ts'
@@ -1166,6 +1168,25 @@ describe('DeepSeek prices', () => {
     assert.equal(isPeak(holidayAt), false)
   })
 
+  test('2027 holidays are off-peak too (the old 2026-only table doubled them)', () => {
+    // 2027-01-01 is a Friday at 10:00 Beijing: a peak hour the old table
+    // misread as working time because it had no 2027 dates at all.
+    const newYear = Date.UTC(2027, 0, 1, 2, 0)
+    const monday = Date.UTC(2027, 0, 4, 2, 0)
+    assert.equal(isPeak(newYear), false)
+    assert.equal(isPeak(Date.UTC(2027, 0, 2, 2, 0)), false) // 假期里的周六
+    assert.equal(isPeak(Date.UTC(2027, 9, 1, 2, 0)), false) // 国庆
+    assert.equal(isPeak(Date.UTC(2026, 1, 14, 2, 0)), false) // 调休补班日仍是日历周末
+    assert.match(deepseekRates('flash', newYear).label, /闲时/)
+    assert.match(deepseekRates('flash', monday).label, /忙时/)
+  })
+
+  test('an unpublished year is flagged instead of quietly guessed', () => {
+    assert.equal(holidayDataCovers(Date.UTC(2026, 11, 3)), true)
+    assert.equal(holidayDataCovers(Date.UTC(2027, 0, 1)), true)
+    assert.equal(holidayDataCovers(Date.UTC(HOLIDAY_LAST_YEAR + 1, 0, 1)), false)
+  })
+
   test('the next switch lands on the boundary that changes the rate', () => {
     const n = nextSwitch(peakAt)
     assert.equal(n.peak, false)
@@ -1206,5 +1227,53 @@ describe('DeepSeek prices', () => {
     assert.ok(flash.totals.usd > 0)
     assert.ok(flash.totals.usd < claude.totals.usd)
     assert.equal(flash.rows[0]!.subUsd.toFixed(9), claude.rows[0]!.total.toFixed(9))
+  })
+})
+
+// Regressions from the 2026-12-03 audit. Each of these failed before the fix;
+// they pin the boundaries the everyday tests never reach.
+describe('audit regressions', () => {
+  test('holidays before 2026 are in the table and billed off-peak', () => {
+    // 2025-10-01 is a Wednesday at 10:00 Beijing: a peak hour. holiday-cn has
+    // it as isOffDay:true, so an old transcript must not be doubled.
+    const t = Date.UTC(2025, 9, 1, 2, 0)
+    assert.equal(isCnHoliday('2025-10-01'), true)
+    assert.equal(isPeak(t), false)
+    assert.match(deepseekRates('flash', t).label, /闲时/)
+    assert.equal(holidayDataCovers(t), true) // loaded, so no stale-data warning
+  })
+
+  test('years outside the loaded table are flagged on both sides', () => {
+    // The old check only looked at the upper bound, so 2023 claimed coverage
+    // while having no data at all. Coverage follows the years actually loaded.
+    assert.equal(holidayDataCovers(Date.UTC(2023, 9, 1)), false)
+    assert.equal(holidayDataCovers(Date.UTC(2024, 9, 1)), true)
+    assert.equal(holidayDataCovers(Date.UTC(HOLIDAY_LAST_YEAR + 1, 0, 1)), false)
+  })
+
+  test('nextSwitch never returns a guessed switch inside a long holiday', () => {
+    // 2027 Spring Festival: the real switch is +253h, past the 240h scan.
+    const t = Date.UTC(2027, 1, 4, 12, 0)
+    const n = nextSwitch(t)
+    assert.equal(isPeak(n.at), n.peak, 'the returned state must match that instant')
+    assert.notEqual(n.at - t, 168 * 3_600_000, 'must not fall back to a guessed 7-day jump')
+  })
+
+  test('chart axes use one currency', () => {
+    const { axis } = chartSlots([], 360, 92)
+    assert.doesNotMatch(axis, /\$0/)
+    assert.doesNotMatch(miniChartSvg([], 360, 120), /\$0/)
+    assert.match(axis, /¥0/)
+  })
+
+  test('invalid timestamps never throw and stay consistent', () => {
+    for (const t of [NaN, 8_640_000_000_000_000, -8_640_000_000_000_000]) {
+      assert.doesNotThrow(() => beijingDate(t))
+      assert.doesNotThrow(() => isPeak(t))
+      assert.doesNotThrow(() => holidayDataCovers(t))
+      assert.equal(typeof beijingDate(t), 'string')
+      assert.equal(typeof isPeak(t), 'boolean')
+      assert.equal(typeof holidayDataCovers(t), 'boolean')
+    }
   })
 })

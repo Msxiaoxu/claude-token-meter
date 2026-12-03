@@ -48,6 +48,7 @@ export function demoPane(now: number): DemoPane {
       at: first + i * DAY,
       prompt: m.prompt,
       origin: 'human',
+      model: 'claude-opus-5-5',
       you: m.you,
       claude: Math.round((m.total - m.you) * 100) / 100,
       total: m.total,

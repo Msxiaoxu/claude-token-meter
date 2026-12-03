@@ -159,6 +159,30 @@ export function decodeSeen(s: unknown): SeenRun[] {
   return out
 }
 
+/**
+ * `minute:count` pairs in base 36, for a series of whole numbers (tokens),
+ * kept apart from `spend`, whose values are microdollars. The filter reads
+ * token counts by the same day/hour grid as the money.
+ */
+export function encodeCounts(series: SpendSeries): string {
+  return normalize(series)
+    .filter(([, n]) => n >= 1)
+    .map(([m, n]) => `${enc(m)}:${enc(n)}`)
+    .join(',')
+}
+
+export function decodeCounts(s: unknown): SpendSeries {
+  if (typeof s !== 'string' || !s) return []
+  const out: SpendSeries = []
+  for (const part of s.split(',')) {
+    const [a, b] = part.split(':')
+    const m = dec(a)
+    const n = dec(b)
+    if (Number.isFinite(m) && m > 0 && Number.isFinite(n) && n > 0) out.push([m, n])
+  }
+  return normalize(out)
+}
+
 function oneLine(s: unknown): string | undefined {
   if (typeof s !== 'string') return undefined
   const t = s.replace(/\s+/g, ' ').trim()
@@ -219,6 +243,31 @@ export function spendByMinute(items: Iterable<{ at: number; usd: number }>, from
 /** Two series added up. */
 export function addSpend(a: SpendSeries, b: SpendSeries): SpendSeries {
   return normalize([...a, ...b])
+}
+
+/**
+ * A series regrouped by the local day each minute falls in, then by hour: the
+ * pane's calendar filter reads a whole chat from this, one 24-hour profile a
+ * day, so a filter can be drawn over any window of the chat, not just the rows
+ * the pane keeps. Days are `'YYYY-MM-DD'` in the machine's own time zone, the
+ * same clock the timestamps are shown in; `total` is the series' whole sum.
+ */
+export function spendByDayHour(series: SpendSeries): { days: Map<string, number[]>; total: number } {
+  const days = new Map<string, number[]>()
+  let total = 0
+  for (const [minute, usd] of series) {
+    if (!(usd > 0)) continue
+    const d = new Date(minute * MIN)
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    let cells = days.get(key)
+    if (!cells) {
+      cells = Array.from({ length: 24 }, () => 0)
+      days.set(key, cells)
+    }
+    cells[d.getHours()]! += usd
+    total += usd
+  }
+  return { days, total }
 }
 
 /** `base`'s minutes before `fromMinute`, then `over`'s from that minute on. */

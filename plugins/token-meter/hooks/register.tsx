@@ -29,10 +29,9 @@ import type {
   MeterView,
   WeeklyState,
 } from '../types/index.d.ts'
-import type { DayCell, MeterPart } from '../lib/chart.ts'
+import type { MeterPart } from '../lib/chart.ts'
 import {
   BEFORE_RESET_FILL,
-  calendarSvg,
   chartSlots,
   CLAUDE_COLOR,
   isColdRow,
@@ -47,13 +46,13 @@ import {
   UNKNOWN_FILL,
   YOU_COLOR,
 } from '../lib/chart.ts'
-import { DEEPSEEK_NAMES, deepseekTierOf, isPeak, modelLabel, nextSwitch } from '../lib/pricing.ts'
+import { DEEPSEEK_NAMES, deepseekTierOf, holidayDataCovers, HOLIDAY_FIRST_YEAR, HOLIDAY_LAST_YEAR, isPeak, modelLabel, nextSwitch } from '../lib/pricing.ts'
 import { activePlan, DEFAULT_PLAN, defaultPlanOf, isPlanKey, plansOf, PLANS, planName, priceActive, setActivePlan, vendorOf, VENDORS, type PlanKey, type Vendor } from '../lib/plan.ts'
 import { agentIdFromPath, appEventOf, cleanPrompt, createTranscriptParser, forEachLine, runIdFromPath } from '../lib/transcript.ts'
 import type { LimitDelta, LimitReading, Ttl } from '../lib/usage.ts'
 import { bar, estimateNext, fmtDuration, fmtMillion, fmtMoney, fmtPoints, fmtTokens, limitDeltas, limitLabel, preview, ttlMs } from '../lib/usage.ts'
 import { demoPane } from '../lib/demo.ts'
-import { buildTranscriptView, chatSpend, isCovered, liveHeld, reqOfLastMain, withLive } from '../lib/view.ts'
+import { buildTranscriptView, chatSeriesFor, chatSpend, isCovered, liveHeld, reqOfLastMain, withLive } from '../lib/view.ts'
 import type { ChatLedger, SeenRun, SpendSeries } from '../lib/weekly.ts'
 import {
   calibrate,
@@ -71,6 +70,8 @@ import {
   RESET_DROP,
   SETTLE_MS,
   spendBetween,
+  spendByDayHour,
+  spendByMinute,
   weekByChat,
 } from '../lib/weekly.ts'
 
@@ -80,8 +81,8 @@ const TITLE = '用量计'
 const READ_LIMIT = 4_000_000
 /** Past this much transcript text the Node helper does the reading. */
 const IN_PROCESS_LIMIT = 16_000_000
-/** Rows the pane draws (the newest). */
-const PANE_ROWS = 80
+/** Messages listed by default; "显示全部消息" lifts the cap (the view keeps up to 300). */
+const PANE_ROWS = 20
 /** Development aid: when set, every rebuild writes a summary of the view here. Off in the shipped mod. */
 const SNAPSHOT_PATH: string = ''
 /** The pane's notes toggle, kept with the expanded rows. */
@@ -90,15 +91,20 @@ const ABOUT = 'token-meter-about'
 const HIDE_HINT = '用量条已隐藏。输入 /token-meter show（或 /token-meter）可重新显示。'
 /** A faint wash for a lit column or row, readable on light and dark surfaces. */
 const LIT = 'rgba(137,135,129,0.16)'
+/** The calendar's two states: today (warm, light) and picked (warm, deeper). */
+const TODAY_BG = 'rgba(201,106,59,0.12)'
+const SEL_BG = 'rgba(201,106,59,0.30)'
 /** How long a message jumped to from the chart stays lit. */
 const FLASH_MS = 6_000
+/** A reprice that never reports back stops counting as "in flight" after this long, so the next render falls back to a pure re-read instead of showing stale figures forever. */
+const PRICING_MS = 10_000
 
-const VIEW = atom({ plugin: 'token-meter', key: 'view' } as const, null, { shape: 'view-1' })
+const VIEW = atom({ plugin: 'token-meter', key: 'view' } as const, null, { shape: 'view-2' })
 const LIVE = atom({ plugin: 'token-meter', key: 'live' } as const, { exchanges: [], agentHome: {}, extras: [] }, { shape: 'live-2' })
 const LIMIT_LOG = atom({ plugin: 'token-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
 const MEASURE = atom({ plugin: 'token-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
 const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, null)
-const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN }, { shape: 'ui-3' })
+const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgAll: false, msgMachine: false, msgTime: 'all' as const, pricing: null, fullMsgs: [] as string[] }, { shape: 'ui-6' })
 const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
 const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
 
@@ -467,7 +473,7 @@ function fmtPct(p: number): string {
 
 /** The one line shown beneath Claude's answer for the message that just finished. */
 function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
-  const parts = [`用量：你 ${fmtMoney(r.you)}（${youWords(r)}）`, `Claude ${r.estimated ? '≈' : ''}${fmtMoney(r.claude)}（${claudeWords(r)}）`]
+  const parts = [`用量：输入 ${fmtMoney(r.you)}（${youWords(r)}）`, `输出 ${r.estimated ? '≈' : ''}${fmtMoney(r.claude)}（${claudeWords(r)}）`]
   const share = shareWords(r, calib)
   if (share) parts.push(share)
   const plan = limitWords(r)
@@ -569,14 +575,54 @@ function uncachedWords(q: MeterReq): string {
   return q.uncached && q.uncached >= 1_000 ? ` · 未缓存 ${fmtTokens(q.uncached)}` : ''
 }
 
+/** A compact model name for a row; the price table's label without its long "not in table" tail. */
+function shortModel(model: string | undefined): string {
+  if (!model) return '未知模型'
+  if (model === 'mixed') return '多个模型'
+  const label = modelLabel(model)
+  const cut = label.indexOf('（')
+  return (cut > 0 ? label.slice(0, cut) : label) || model
+}
+
+/** Split a long prompt into rows of at most `width` terminal columns (CJK counts two),
+ * so "show full message" can show everything without depending on a Text wrap mode. */
+function fullTextLines(text: string, width: number): string[] {
+  const out: string[] = []
+  let line = ''
+  let w = 0
+  for (const ch of text.replace(/\r/g, '')) {
+    if (ch === '\n') {
+      if (line) out.push(line)
+      line = ''
+      w = 0
+      continue
+    }
+    const cw = /[⺀-鿿＀-￯　-〿]/.test(ch) ? 2 : 1
+    if (w + cw > width) {
+      out.push(line)
+      line = ''
+      w = 0
+    }
+    line += ch
+    w += cw
+  }
+  if (line) out.push(line)
+  return out.length ? out : ['（无文本）']
+}
+
 // ---------------------------------------------------------------- building the view
 
-async function rebuild($: EngineInterface): Promise<void> {
-  lastBuild = await $.clock.now()
+/** Pure: the view as it stands, priced with the plan set on this module. No atom writes. */
+async function buildView($: EngineInterface, now: number): Promise<MeterView> {
   const live = await read($, LIVE)
   const log = await read($, LIMIT_LOG)
   const measure = await read($, MEASURE)
-  const view = withLive(base, live.exchanges, log, base?.ttl ?? ttlFallback(measure), lastBuild, live.extras ?? [], live.compactedAt)
+  return withLive(base, live.exchanges, log, base?.ttl ?? ttlFallback(measure), now, live.extras ?? [], live.compactedAt)
+}
+
+async function rebuild($: EngineInterface): Promise<void> {
+  lastBuild = await $.clock.now()
+  const view = await buildView($, lastBuild)
   await update($, VIEW, () => view)
   if (SNAPSHOT_PATH) {
     // Development aid, off unless SNAPSHOT_PATH is set: a small summary of what the pane draws.
@@ -591,39 +637,88 @@ async function rebuild($: EngineInterface): Promise<void> {
  * recomputed from its tokens, so the switch reaches old messages too. The pane
  * shows the old figures for one frame, then the rebuilt view lands.
  */
-async function reprice($: EngineInterface): Promise<void> {
-  if (basePath) {
+/** Pure: re-read this chat's transcript under the plan now selected. No atom writes, so a render hook may call it. */
+async function repricePure($: EngineInterface): Promise<void> {
+  // The transcript ref is an atom, so it survives a redraw; module-level
+  // `basePath` may not. Read it here rather than trusting the last refresh.
+  const ref = await read($, TRANSCRIPT)
+  if (ref?.path) {
     try {
       const measure = await read($, MEASURE)
-      const loaded = await loadTranscript($, basePath, ttlFallback(measure))
-      if (loaded) base = loaded
+      const loaded = await loadTranscript($, ref.path, ttlFallback(measure))
+      if (loaded) {
+        base = loaded
+        basePath = ref.path
+      }
     } catch {
       // keep the base we have: the next refresh reloads it anyway
     }
   }
+}
+
+/** From a press handler: the same re-read, then persists the rebuilt view. */
+async function reprice($: EngineInterface): Promise<void> {
+  await repricePure($)
   await rebuild($)
 }
 
-/** The last `days` days of this chat's own messages, oldest first, for the calendar strip. */
-function calendarDays(rows: readonly MeterRow[], now: number, days = 14): DayCell[] {
-  const buckets = new Map<string, number>()
-  const key = (ms: number) => {
-    const d = new Date(ms)
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  }
-  for (const r of rows) {
-    if (r.origin === 'background') continue
-    const k = key(r.at)
-    buckets.set(k, (buckets.get(k) ?? 0) + r.total)
-  }
-  const out: DayCell[] = []
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date(now)
-    d.setHours(0, 0, 0, 0)
-    d.setDate(d.getDate() - i)
-    const k = key(d.getTime())
-    out.push({ label: k.slice(5), usd: buckets.get(k) ?? 0, today: i === 0 })
-  }
+// ------------------------------------------------------------- the time filter
+// The pane's calendar: a month grid to pick a day (or a range of them) and a
+// 24-hour band to pick which hours count, over this chat's whole spend — read
+// from the per-minute ledger (`chatSeries`), not the pane's rows, which are
+// truncated, so a filter built on them would undercount a long chat.
+
+/** What the filter remembers between renders: the month shown, the days picked, the hours picked. */
+type TimeFilter = {
+  month: string // 'YYYY-MM': the month the grid shows
+  dm: 'day' | 'range' // one day, or a range set by two presses
+  d1: string | null // the picked day, or the range's first day
+  d2: string | null // the range's second day, once placed
+  hm: 'span' | 'pick' // a span between two hours, or hours picked one by one
+  hs: number // span start, whole hour, inclusive
+  he: number // span end, whole hour, inclusive
+  hp: boolean // a span start is placed, waiting for its end
+  picked: number[] // hours toggled on, in pick mode
+}
+
+/** A day key in the machine's own time zone: the clock every timestamp is shown in. */
+function dateKey(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Local midnight of a day key. */
+function keyDate(k: string): number {
+  return Date.parse(`${k}T00:00:00`)
+}
+
+/** The filter a fresh pane opens with: today, every hour of it. */
+function defaultTf(now: number): TimeFilter {
+  const t = dateKey(now)
+  return { month: t.slice(0, 7), dm: 'day', d1: t, d2: null, hm: 'span', hs: 0, he: 23, hp: false, picked: [] }
+}
+
+/** The month's days as keys, Monday first, `null` padding both ends to whole weeks. */
+function monthCells(month: string): (string | null)[] {
+  const [y, m] = month.split('-').map(Number) as [number, number]
+  const first = new Date(y, m - 1, 1)
+  const cells: (string | null)[] = Array.from({ length: (first.getDay() + 6) % 7 }, () => null)
+  const len = new Date(y, m, 0).getDate()
+  for (let d = 1; d <= len; d++) cells.push(`${month}-${String(d).padStart(2, '0')}`)
+  while (cells.length % 7) cells.push(null)
+  return cells
+}
+
+function shiftMonth(month: string, delta: number): string {
+  const [y, m] = month.split('-').map(Number) as [number, number]
+  const d = new Date(y, m - 1 + delta, 1)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+function datesBetween(a: string, b: string): string[] {
+  const out: string[] = []
+  const [lo, hi] = a <= b ? [a, b] : [b, a]
+  for (let t = keyDate(lo); t <= keyDate(hi); t += 86_400_000) out.push(dateKey(t))
   return out
 }
 
@@ -701,7 +796,7 @@ async function loadTranscript($: EngineInterface, path: string, fallback: Ttl): 
   }
   if (helperFailed) return null
   try {
-    const r = await $.process.run(['node', `${$.plugin.root}/scripts/summarize.ts`, path, '--ttl', fallback], { timeoutMs: 180_000 })
+    const r = await $.process.run(['node', `${$.plugin.root}/scripts/summarize.ts`, path, '--ttl', fallback, '--plan', activePlan()], { timeoutMs: 180_000 })
     if (r.exitCode === 0 && !r.isStdoutTruncated && r.stdout.trim().startsWith('{')) {
       const view = JSON.parse(r.stdout) as MeterView
       dbg($, `read ${path} through Node (${total} bytes in all): ${view.rows.length} messages`)
@@ -1373,16 +1468,28 @@ export const register: Register = on => {
     await read($, TICK)
     const now = await $.clock.now()
     // `/token-meter demo`: sample data in place of this chat's, said so at the top.
-    // The plan is module state (lib/plan.ts), so a stored choice is applied
-    // before anything is read: the view's money was computed with the plan that
-    // was selected when it was built, and a mismatch means it must be rebuilt.
+    // The plan is module state (lib/plan.ts) and a redraw may reset it, so set
+    // it on every render before anything reads a price from it.
     const planKey: PlanKey = isPlanKey(ui.plan) ? ui.plan : DEFAULT_PLAN
-    if (activePlan() !== planKey) {
-      setActivePlan(planKey)
-      void reprice($)
-    }
+    setActivePlan(planKey)
     const demo = ui.demo ? demoPane(now) : undefined
-    const view = demo ? demo.view : await read($, VIEW)
+    let view = demo ? demo.view : await read($, VIEW)
+    // A model switch has two phases. The press switches the bracket and writes
+    // `ui.pricing` at once; while that flag is live the background reprice is
+    // running, and this frame must NOT block on re-reading the transcript —
+    // otherwise the bracket only moves once the (slow) recalculation is done.
+    // The background job persists a fresh VIEW, which redraws with new prices.
+    // Once the flag is gone (or times out), fall back to a pure re-read here so
+    // a dropped callback can never leave stale figures behind.
+    const pricing = ui.pricing
+    const pricingActive = !!pricing && pricing.plan === planKey && now - pricing.at < PRICING_MS
+    // Every figure in the view is a snapshot priced with the plan it was built
+    // under. Re-reading the transcript and folding the live rows are both pure,
+    // so a render hook may do it — but only when no reprice is in flight.
+    if (!demo && view && view.plan !== planKey && !pricingActive) {
+      if (base?.plan !== planKey) await repricePure($)
+      view = await buildView($, now)
+    }
     const calib = demo ? demo.calib : await read($, WEEKLY)
     const measure = demo ? demo.measure : await read($, MEASURE)
     const els = $.ui.resolve(e)
@@ -1404,7 +1511,9 @@ export const register: Register = on => {
     const t = view.totals
     const ttl = view.ttl
     const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceActive, view.compactedAt)
-    const rows = view.rows.slice(-PANE_ROWS).reverse()
+    // Newest first. The list below filters this: only what you sent, by day,
+    // with a button to show every message the view holds.
+    const allRows = view.rows.slice().reverse()
     const expanded = new Set(ui.expanded)
     const approx = view.estimatedRequests ? '≈' : ''
 
@@ -1423,6 +1532,15 @@ export const register: Register = on => {
     )
     const toggle = (id: string) =>
       update($, UI, u => ({ ...u, expanded: u.expanded.includes(id) ? u.expanded.filter(x => x !== id) : [...u.expanded, id].slice(-20) }))
+    // "显示更多消息" mirrors 详情's open/close behaviour but lives in its own
+    // list, so opening the full prompt does not also force the cost breakdown
+    // open (and vice versa). Both survive a remount through the UI atom.
+    const fullMsgs = new Set(ui.fullMsgs ?? [])
+    const toggleFull = (id: string) =>
+      update($, UI, u => {
+        const cur = u.fullMsgs ?? []
+        return { ...u, fullMsgs: cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id].slice(-20) }
+      })
 
     // ------------------------------------------------ which prices
     // Two steps, the way a price is actually looked up: pick the vendor, then
@@ -1435,18 +1553,28 @@ export const register: Register = on => {
     const models = plansOf(vendor)
     const peakNow = vendor === 'deepseek' && isPeak(now)
     const sw = nextSwitch(now)
-    const choosePlan = (key: PlanKey) => {
+    const choosePlan = async (key: PlanKey): Promise<void> => {
       if (key === planKey) return
       setActivePlan(key)
-      void (async () => {
-        await update($, UI, u => ({ ...u, plan: key }))
+      const short = PLANS.find(p => p.key === key)?.short ?? key
+      // Say so BEFORE any work starts. Recomputing the whole transcript can take
+      // a moment; the toast and the bracket switch land on this very frame, and
+      // the prices follow once the background reprice persists a fresh view.
+      $.ui.toast(`正在按 ${short} 重新计算价格…`, { timeoutMs: 8_000 })
+      await update($, UI, u => ({ ...u, plan: key, pricing: { plan: key, at: now } }))
+      try {
         await reprice($)
-      })()
+        $.ui.toast(`已按 ${short} 更新价格`, { timeoutMs: 4_000 })
+      } finally {
+        // Clearing the flag redraws the pane with the finished figures. If this
+        // callback is ever dropped, PRICING_MS makes the render re-read instead.
+        await update($, UI, u => ({ ...u, pricing: null }))
+      }
     }
     // Picking a vendor lands on its first model, which is the cheap one.
     const chooseVendor = (v: Vendor) => {
       if (v === vendor) return
-      choosePlan(defaultPlanOf(v))
+      void choosePlan(defaultPlanOf(v))
     }
     const priceBar = (
       <Box key="price" flexDirection="column" marginBottom="sm">
@@ -1468,7 +1596,7 @@ export const register: Register = on => {
               </Text>
             </Box>
             {models.map(p => (
-              <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => choosePlan(p.key)} />
+              <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => void choosePlan(p.key)} />
             ))}
           </Box>
           {vendor === 'claude' ? (
@@ -1485,17 +1613,23 @@ export const register: Register = on => {
             </Text>
           )}
         </Box>
+        {pricingActive ? (
+          <Text key="pricing-hint" size="caption" color="warning">
+            正在按 {planShort} 重新计算价格…（下面的金额还是切换前的，稍后自动更新）
+          </Text>
+        ) : null}
       </Box>
     )
 
     // ------------------------------------------------ this chat
     const session = (
       <Box key="session" flexDirection="column" gap="xs">
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
-          <Text size="caption" weight="medium" dimColor>
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+          <Text weight="medium" dimColor>
             本对话
           </Text>
-          <Text size="caption" dimColor>
+          {/* Messages and tokens are the two headline counts: body size, not a caption. */}
+          <Text weight="semibold" tabular>
             {t.messages} 条消息 · {fmtMillion(t.tokens)} tokens
           </Text>
         </Box>
@@ -1506,42 +1640,263 @@ export const register: Register = on => {
           </Text>
           <Text dimColor>API 等价 · {planShort}</Text>
         </Box>
-        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`你的消息 ${fmtMoney(t.you)}，Claude 的回复 ${fmtMoney(t.claude)}`} height={8} /> : null}
-        <Box flexDirection="row" justifyContent="space-between">
-          <Box flexDirection="row" gap="xs">
+        {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`输入 ${fmtMoney(t.you)}，输出 ${fmtMoney(t.claude)}`} height={8} /> : null}
+        <Box flexDirection="row" justifyContent="space-between" gap="xs">
+          <Box flexDirection="row" gap="xs" flexShrink={1} minWidth={0}>
             <Text color={YOU_COLOR}>■</Text>
-            <Text tabular>你 {fmtMoney(t.you)}</Text>
+            <Text tabular wrap="truncate-end">
+              输入 {fmtMoney(t.you)}
+            </Text>
           </Box>
-          <Box flexDirection="row" gap="xs">
+          <Box flexDirection="row" gap="xs" flexShrink={1} minWidth={0}>
             <Text color={CLAUDE_COLOR}>■</Text>
-            <Text tabular>
-              Claude {approx}
+            <Text tabular wrap="truncate-end">
+              输出 {approx}
               {fmtMoney(t.claude)}
             </Text>
           </Box>
         </Box>
-        {t.penalty > 0.005 ? <Text color="warning">▲ 过期缓存损失 {fmtMoney(t.penalty)}</Text> : null}
+        {t.penalty > 0.005 ? <Text color="warning">▲ 其中缓存过期重写多花 {fmtMoney(t.penalty)}（已含在上面两行）</Text> : null}
+        <Text size="caption" dimColor wrap="truncate-end">
+          蓝=输入（读取对话上下文），橙=输出（Claude 的回答、思考与工具调用）；两行相加即上面的合计
+        </Text>
       </Box>
     )
 
-    // ------------------------------------------------ the fortnight
-    // One square a day, the busiest day darkest: the shape of the last two
-    // weeks at a glance. It reads the same money the rows do, so it follows the
-    // selected plan too.
-    const days = calendarDays(view.rows, now)
-    const fortnight = days.reduce((sum, d) => sum + d.usd, 0)
-    const calendar = (
-      <Box key="cal" flexDirection="column" gap="xs">
-        {label('cal-label', '近 14 天', `本对话合计 ${fmtMoney(fortnight)}`)}
-        {Svg ? <Svg source={calendarSvg(days)} alt={`最近两周每天的花费，合计 ${fmtMoney(fortnight)}`} width={235} height={14} /> : null}
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text size="caption" dimColor>
-            {days[0]?.label ?? ''}
+    // ------------------------------------------------ the time filter
+    // A month grid to pick a day (or a range), and a 24-hour band to pick which
+    // hours count. The money comes from the per-minute ledger — the whole chat,
+    // not the rows the pane keeps — so a long chat is never undercounted. In
+    // demo mode the sample rows stand in for the ledger.
+    const tf: TimeFilter = ui.tf ?? defaultTf(now)
+    // The filter reads the chat's whole minute ledger, but priced with the plan
+    // now selected, and counted in tokens as well. `chatSeries` stays at
+    // Claude's own prices: it feeds the weekly-share ledger, which must never
+    // change when the pane switches price table.
+    const demoRows = demo?.view.rows.filter(r => r.origin !== 'background') ?? []
+    const series: SpendSeries = demo
+      ? spendByMinute(demoRows.filter(r => r.total > 0).map(r => ({ at: r.at, usd: r.total })))
+      : chatSeriesFor(base, live.exchanges, live.extras ?? [], ttl, 'active')
+    const tokenSeries: SpendSeries = demo
+      ? spendByMinute(demoRows.map(r => ({ at: r.at, usd: r.tokens })))
+      : chatSeriesFor(base, live.exchanges, live.extras ?? [], ttl, 'tokens')
+    const { days: dayHours, total: spendTotal } = spendByDayHour(series)
+    const { days: dayTokens } = spendByDayHour(tokenSeries)
+    const dayUsd = new Map([...dayHours].map(([k, cells]) => [k, cells.reduce((s, x) => s + x, 0)]))
+
+    // The days the filter counts: one, or the range between the two placed.
+    const selDays = tf.d1 ? (tf.dm === 'range' && tf.d2 ? datesBetween(tf.d1, tf.d2) : [tf.d1]) : []
+    // The hours it counts: a span (inclusive), or the toggled set. Nothing
+    // picked in pick mode is an empty filter, said so in the readout.
+    const selHours = tf.hm === 'pick' ? [...new Set(tf.picked)].sort((a, b) => a - b) : Array.from({ length: tf.he - tf.hs + 1 }, (_, i) => tf.hs + i)
+    // Per hour across the picked days, for the band's lighting; and the filter's total.
+    const hourUsd = Array.from({ length: 24 }, () => 0)
+    let selUsd = 0
+    let selTokens = 0
+    for (const k of selDays) {
+      const cells = dayHours.get(k)
+      const toks = dayTokens.get(k)
+      for (const hr of selHours) {
+        selUsd += cells?.[hr] ?? 0
+        selTokens += toks?.[hr] ?? 0
+      }
+      for (let hr = 0; hr < 24; hr++) hourUsd[hr] += cells?.[hr] ?? 0
+    }
+    const frac = spendTotal > 0 ? selUsd / spendTotal : 0
+    const setTf = (patch: Partial<TimeFilter>): void => {
+      void update($, UI, u => ({ ...u, tf: { ...(u.tf ?? defaultTf(now)), ...patch } }))
+    }
+    // A range of days or hours is placed with two presses. The press after a
+    // finished range starts a new one: the old end is cleared, so no time
+    // lingers from the previous selection.
+    const pickDay = (k: string) => (): void => {
+      if (tf.dm === 'range') {
+        if (!tf.d1 || tf.d2) setTf({ d1: k, d2: null })
+        else setTf({ d2: k })
+      } else {
+        setTf({ d1: k })
+      }
+    }
+    const pickHour = (h: number) => (): void => {
+      if (tf.hm === 'pick') {
+        setTf({ picked: tf.picked.includes(h) ? tf.picked.filter(x => x !== h) : [...tf.picked, h].sort((a, b) => a - b), hp: false })
+      } else if (tf.hp) {
+        // Second press: the end. Pressed before the start, the two just swap.
+        setTf({ hs: Math.min(tf.hs, h), he: Math.max(tf.hs, h), hp: false })
+      } else {
+        // First press, or the one after a finished span: a fresh start with the
+        // old span erased, waiting for its end.
+        setTf({ hs: h, he: h, hp: true })
+      }
+    }
+    const PRESETS: [string, string, number, number][] = [
+      ['tf-pre-all', '全天', 0, 23],
+      ['tf-pre-am', '上午', 0, 11],
+      ['tf-pre-pm', '下午', 12, 23],
+      ['tf-pre-night', '夜间', 18, 23],
+      ['tf-pre-work', '09–17', 9, 17],
+    ]
+    const hourLabel = (h: number): string => String(h).padStart(2, '0')
+    const hourOn = (h: number): boolean => (tf.hm === 'pick' ? tf.picked.includes(h) : h >= tf.hs && h <= tf.he)
+    const zhDay = (k: string): string => `${+k.slice(5, 7)} 月 ${+k.slice(8)} 日`
+    const hourDesc =
+      tf.hm === 'pick'
+        ? selHours.length
+          ? `${selHours.length} 个小时（${selHours.map(h => String(h).padStart(2, '0')).join(' ')} 时）`
+          : '点小时选择'
+        : tf.hp
+          ? `起点 ${String(tf.hs).padStart(2, '0')}:00，点终点`
+          : `${String(tf.hs).padStart(2, '0')}:00 – ${tf.he === 23 ? '24:00' : `${tf.he + 1}:00`}`
+    const dayDesc = !tf.d1 ? '点一个日期' : tf.dm === 'range' ? (tf.d2 ? `${tf.d1.slice(5)} – ${tf.d2.slice(5)} · ${selDays.length} 天` : `${zhDay(tf.d1)}，点第二个日期`) : zhDay(tf.d1)
+
+    // One button per day, no figure under the date (the readout below shows
+    // the day's money). Today and the selection are marked only by their
+    // background wash — there is no dot beside the number any more.
+    const todayKey = dateKey(now)
+    const cells = monthCells(tf.month)
+    const weeks = Array.from({ length: cells.length / 7 }, (_, wi) =>
+      cells.slice(wi * 7, wi * 7 + 7).map(k => {
+        if (!k) return null
+        const isToday = k === todayKey
+        const isSel = selDays.includes(k)
+        const hasUsd = (dayUsd.get(k) ?? 0) > 0
+        const num = String(+k.slice(8)).padStart(2, '0')
+        return {
+          k,
+          hasUsd,
+          dayLabel: num,
+          bg: isSel ? SEL_BG : isToday ? TODAY_BG : undefined,
+        }
+      }),
+    )
+
+    const filter = (
+      <Box key="filter" flexDirection="column" gap="xs">
+        {label('tf-label', '按时间筛选')}
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          <Button key="tf-prev" plain dimColor label="‹" onPress={() => setTf({ month: shiftMonth(tf.month, -1) })} />
+          <Text weight="medium" tabular>
+            {tf.month.replace('-', ' 年 ')} 月
           </Text>
-          <Text size="caption" dimColor>
-            今天
+          <Button key="tf-next" plain dimColor label="›" onPress={() => setTf({ month: shiftMonth(tf.month, 1) })} />
+          <Box flexGrow={1} />
+          <Button key="tf-today" plain dimColor label="今天" onPress={() => setTf({ d1: dateKey(now), d2: null, month: tf.month })} />
+        </Box>
+        <Box flexDirection="row" alignItems="center" gap="sm">
+          <Button key="tf-dm-day" plain dimColor={tf.dm !== 'day'} label={tf.dm === 'day' ? '[单日]' : '单日'} onPress={() => setTf({ dm: 'day', d2: null })} />
+          <Button key="tf-dm-range" plain dimColor={tf.dm !== 'range'} label={tf.dm === 'range' ? '[区间]' : '区间'} onPress={() => setTf({ dm: 'range', d1: null, d2: null })} />
+          <Box flexGrow={1} />
+          <Text size="caption" dimColor wrap="truncate-end">
+            暖色=今天 · 深色=选中 · 点整格可筛
           </Text>
         </Box>
+        {/* Seven vertical columns, not a header row plus one row per week.
+            A row of seven boxes lays itself out independently of another row,
+            so a full-width Chinese weekday and two digits never quite share a
+            column edge. Here every weekday and ALL of the dates beneath it live
+            inside the SAME column box and centre on the SAME axis: alignment is
+            structural, whatever the font does. Each cell stretches to the full
+            column width, so the pressed area and the today/selection wash cover
+            the whole cell, not just the glyph. */}
+        <Box flexDirection="row" gap="xs">
+          {['一', '二', '三', '四', '五', '六', '日'].map((w, ci) => (
+            <Box key={`tf-col-${ci}`} flexGrow={1} minWidth={0} flexDirection="column" gap="xs">
+              <Box key={`tfw-${w}`} alignItems="center">
+                <Button key={`tf-weekday-${w}`} plain dimColor label={w} onPress={() => undefined} />
+              </Box>
+              {weeks.map((week, wi) => {
+                const c = week[ci]
+                return c ? (
+                  <Box key={`tf-d-${c.k}`} alignItems="center" {...(c.bg ? { backgroundColor: c.bg } : {})}>
+                    <Button key={`tf-day-${c.k}`} plain dimColor={!c.hasUsd} label={c.dayLabel} onPress={pickDay(c.k)} />
+                  </Box>
+                ) : (
+                  // A single blank space keeps the empty slot's row height and
+                  // press target identical to a real day, without drawing a dot.
+                  <Box key={`tf-e-${wi}-${ci}`} alignItems="center">
+                    <Button key={`tf-empty-${wi}-${ci}`} plain dimColor label=" " onPress={() => undefined} />
+                  </Box>
+                )
+              })}
+            </Box>
+          ))}
+        </Box>
+        {/* Hours own their mode switch, presets and fine tuning: nothing of the
+            hour controls sits on the calendar row any more. */}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" marginTop="xs">
+          <Text size="caption" weight="medium" dimColor>
+            当天时段
+          </Text>
+          <Box flexDirection="row" gap="xs">
+            <Button key="tf-hm-span" plain dimColor={tf.hm !== 'span'} label={tf.hm === 'span' ? '[连续]' : '连续'} onPress={() => setTf({ hm: 'span', hp: false })} />
+            <Button key="tf-hm-pick" plain dimColor={tf.hm !== 'pick'} label={tf.hm === 'pick' ? '[挑小时]' : '挑小时'} onPress={() => setTf({ hm: 'pick', hp: false })} />
+          </Box>
+        </Box>
+        {tf.hm === 'span' ? (
+          <Box flexDirection="row" alignItems="center" gap="xs">
+            <Text size="caption" dimColor>
+              快捷
+            </Text>
+            {PRESETS.map(([key, name, a, b]) => (
+              <Button
+                key={key}
+                plain
+                dimColor={!(tf.hm === 'span' && tf.hs === a && tf.he === b)}
+                label={tf.hm === 'span' && tf.hs === a && tf.he === b && !tf.hp ? `[${name}]` : name}
+                onPress={() => setTf({ hm: 'span', hs: a, he: b, hp: false })}
+              />
+            ))}
+          </Box>
+        ) : (
+          <Text size="caption" dimColor>
+            点小时可多选，再点一次取消
+          </Text>
+        )}
+        {tf.hm === 'span' ? (
+          <Box flexDirection="row" alignItems="center" gap="xs">
+            <Text size="caption" dimColor>
+              微调
+            </Text>
+            <Button key="tf-hs-dn" plain dimColor={tf.hs <= 0} label="起−" onPress={() => setTf({ hs: Math.max(0, tf.hs - 1) })} />
+            <Button key="tf-hs-up" plain dimColor={tf.hs >= tf.he} label="起+" onPress={() => setTf({ hs: Math.min(tf.he, tf.hs + 1) })} />
+            <Button key="tf-he-dn" plain dimColor={tf.he <= tf.hs} label="止−" onPress={() => setTf({ he: Math.max(tf.hs, tf.he - 1) })} />
+            <Button key="tf-he-up" plain dimColor={tf.he >= 23} label="止+" onPress={() => setTf({ he: Math.min(23, tf.he + 1) })} />
+          </Box>
+        ) : null}
+        {[0, 1].map(r => (
+          <Box key={`tf-hr-${r}`} flexDirection="row" gap="xs">
+            {Array.from({ length: 12 }, (_, i) => {
+              const hr = r * 12 + i
+              const lit = hourOn(hr)
+              return (
+                <Box key={`tf-hc-${hr}`} flexGrow={1} minWidth={0} alignItems="center" {...(lit ? { backgroundColor: SEL_BG } : {})}>
+                  <Button key={`tf-h-${hourLabel(hr)}`} plain dimColor={!lit && !(hourUsd[hr] > 0)} label={hourLabel(hr)} onPress={pickHour(hr)} />
+                </Box>
+              )
+            })}
+          </Box>
+        ))}
+        {/* The readout: money and tokens both move with the day and hour picked. */}
+        <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
+          <Box flexDirection="row" alignItems="flex-end" gap="sm" flexShrink={1} minWidth={0}>
+            <Text key="tf-amt" size="title" weight="semibold" tabular>
+              {fmtMoney(selUsd)}
+            </Text>
+            <Text weight="semibold" tabular>
+              {fmtTokens(selTokens)} tokens
+            </Text>
+          </Box>
+          <Text size="caption" dimColor wrap="truncate-end">
+            {dayDesc} · {hourDesc}
+          </Text>
+        </Box>
+        {Svg ? (
+          <Svg source={meterSvg(frac, W, 4, CLAUDE_COLOR)} alt={`筛选 ${dayDesc} ${hourDesc}，${fmtMoney(selUsd)}，${fmtTokens(selTokens)} tokens，占本对话 ${Math.round(frac * 100)}%`} height={4} />
+        ) : (
+          <Text dimColor tabular>
+            {bar(frac, 24)} {Math.round(frac * 100)}%
+          </Text>
+        )}
       </Box>
     )
 
@@ -1816,7 +2171,7 @@ export const register: Register = on => {
         </Box>
       ))
     } else if (Svg) {
-      plot = <Svg source={miniChartSvg(view.rows, W, 104)} alt={`最近 ${shown} 条消息的费用：你的消息与 Claude 的回复，堆叠显示`} height={104} isInteractive />
+      plot = <Svg source={miniChartSvg(view.rows, W, 104)} alt={`最近 ${shown} 条消息的费用：输入与输出，堆叠显示`} height={104} isInteractive />
     }
     const chart = plot ? (
       <Box key="chart" flexDirection="column" gap="xs">
@@ -1842,13 +2197,13 @@ export const register: Register = on => {
             ■
           </Text>
           <Text size="caption" dimColor>
-            你的消息
+            输入
           </Text>
           <Text size="caption" color={CLAUDE_COLOR}>
             ■
           </Text>
           <Text size="caption" dimColor>
-            Claude 的回复
+            输出
           </Text>
           <Text size="caption" color="warning">
             ▲
@@ -1866,7 +2221,42 @@ export const register: Register = on => {
     )
 
     // ------------------------------------------------ messages
-    const rowNodes = rows.map(row => {
+    const msgAll = ui.msgAll === true
+    const msgMachine = ui.msgMachine === true
+    const msgTime = ui.msgTime ?? 'all'
+    type MsgTime = 'today' | 'yesterday' | 'week' | 'all' | 'picked'
+    const setMsg = (patch: { msgAll?: boolean; msgMachine?: boolean; msgTime?: MsgTime }): void => {
+      void update($, UI, u => ({ ...u, ...patch }))
+    }
+    const person = (r: MeterRow): boolean => originClass(r.origin) === 'person'
+    const todayK = dateKey(now)
+    const yesterdayK = dateKey(now - 86_400_000)
+    const weekStart = keyDate(todayK) - 6 * 86_400_000
+    const shortDay = (k: string): string => `${+k.slice(5, 7)}/${+k.slice(8)}`
+    // "指定日" follows the calendar above: one day, or the whole range when
+    // the calendar is in range mode. Nothing picked yet means no restriction.
+    const pickedName = !tf.d1 ? '先在日历选日期' : tf.dm === 'range' && tf.d2 ? `${shortDay(tf.d1)}–${shortDay(tf.d2)}` : shortDay(tf.d1)
+    const inMsgTime = (r: MeterRow): boolean => {
+      if (msgTime === 'all') return true
+      const k = dateKey(r.at)
+      if (msgTime === 'today') return k === todayK
+      if (msgTime === 'yesterday') return k === yesterdayK
+      if (msgTime === 'picked') {
+        if (!tf.d1) return true
+        const hi = tf.dm === 'range' && tf.d2 ? tf.d2 : tf.d1
+        const [lo, up] = tf.d1 <= hi ? [tf.d1, hi] : [hi, tf.d1]
+        return k >= lo && k <= up
+      }
+      return keyDate(k) >= weekStart
+    }
+    // Notices an app event or a background task wrote are not messages you sent:
+    // they stay out unless asked for. Their spend is still in the totals above.
+    const listed = allRows.filter(r => r.origin !== 'background' && (msgMachine || person(r)) && inMsgTime(r))
+    const shownRows = msgAll ? listed : listed.slice(0, PANE_ROWS)
+    const hiddenMsgs = listed.length - shownRows.length
+    const machineCount = allRows.filter(r => r.origin !== 'background' && !person(r)).length
+
+    const rowNodes = shownRows.map(row => {
       if (row.origin === 'background') {
         return (
           <Box key={row.id} flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" marginTop="lg" {...(ui.flash === row.id ? { backgroundColor: LIT } : {})}>
@@ -1887,8 +2277,12 @@ export const register: Register = on => {
         )
       }
       const isOpen = expanded.has(row.id)
+      const isFull = fullMsgs.has(row.id)
       const origin = originLabel(row.origin).replace(/：$/, '')
-      const meta = [`#${row.n}`, clock(row.at), origin, row.open ? '进行中' : row.live ? '实时' : ''].filter(Boolean).join(' · ')
+      // The model that actually ran this exchange, on every row, independent of
+      // the price table chosen above. Kept near the front so a truncated meta
+      // line (narrow pane) still shows it.
+      const meta = [`#${row.n}`, clock(row.at), shortModel(row.model), origin, row.open ? '进行中' : row.live ? '实时' : ''].filter(Boolean).join(' · ')
       const weekly = weeklyShare(row, calib)
       const lapse = lapseWords(row)
       const cold = coldWords(row, ttl)
@@ -1913,12 +2307,13 @@ export const register: Register = on => {
               </Text>
             </Box>
           </Box>
+          {/* Meta keeps its own row so the model name is never squeezed out by
+              the action buttons below, even in the narrowest pane. */}
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
-            <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
+            <Box flexDirection="row" alignItems="center" gap="sm" flexGrow={1} flexShrink={1} minWidth={0}>
               <Text size="caption" dimColor wrap="truncate-end">
                 {meta}
               </Text>
-              <Button key={`toggle-${row.id}`} plain dimColor label={isOpen ? '收起详情' : '详情'} onPress={() => toggle(row.id)} />
             </Box>
             {weekly ? (
               <Box flexDirection="row" alignItems="center" gap="xs" flexShrink={0}>
@@ -1928,6 +2323,10 @@ export const register: Register = on => {
                 <Text dimColor>每周</Text>
               </Box>
             ) : null}
+          </Box>
+          <Box flexDirection="row" alignItems="center" gap="md">
+            <Button key={`toggle-${row.id}`} plain dimColor label={isOpen ? '收起详情' : '详情'} onPress={() => toggle(row.id)} />
+            <Button key={`toggle-full-${row.id}`} plain dimColor label={isFull ? '收起更多消息' : '显示更多消息'} onPress={() => toggleFull(row.id)} />
           </Box>
           {lapse ? (
             lapse.warn ? (
@@ -1944,7 +2343,7 @@ export const register: Register = on => {
             <Box flexDirection="column" gap="xs" marginTop="xs">
               <Box flexDirection="row" gap="sm">
                 <Text color={YOU_COLOR}>■</Text>
-                <Text tabular>你 {fmtMoney(row.you)}</Text>
+                <Text tabular>输入 {fmtMoney(row.you)}</Text>
                 <Text dimColor wrap="truncate-end">
                   {youWords(row)}
                 </Text>
@@ -1953,7 +2352,7 @@ export const register: Register = on => {
               <Box flexDirection="row" gap="sm">
                 <Text color={CLAUDE_COLOR}>■</Text>
                 <Text tabular>
-                  Claude {row.estimated ? '≈' : ''}
+                  输出 {row.estimated ? '≈' : ''}
                   {fmtMoney(row.claude)}
                 </Text>
                 <Text dimColor wrap="truncate-end">
@@ -1982,18 +2381,48 @@ export const register: Register = on => {
               ))}
             </Box>
           ) : null}
+          {/* The full prompt text, split into terminal-width lines here because
+              the Pane Text has no word-wrap mode. Independent of 详情 above. */}
+          {isFull ? (
+            <Box key={`full-${row.id}`} flexDirection="column" gap="xs" marginTop="xs">
+              {fullTextLines(row.prompt || '（无文本）', Math.max(24, cols - 4)).map((line, i) => (
+                <Text key={`full-${row.id}-${i}`} wrap="truncate-end">
+                  {line}
+                </Text>
+              ))}
+            </Box>
+          ) : null}
         </Box>
       )
     })
 
     // ------------------------------------------------ notes
-    const hidden = view.hiddenRows + Math.max(0, view.rows.length - PANE_ROWS)
     const about = expanded.has(ABOUT)
     const notes = (
       <Box key="foot" flexDirection="column" gap="xs" marginTop="lg">
-        {hidden > 0 ? (
+        {!holidayDataCovers(now) ? (
+          <Box flexDirection="column" gap="xs">
+            <Text size="caption" color="warning">
+              节假日数据覆盖 {HOLIDAY_FIRST_YEAR}–{HOLIDAY_LAST_YEAR} 年：当前日期的忙闲时可能算错。
+            </Text>
+            <Text size="caption" dimColor>
+              更早的旧会话或国务院尚未公布的年份会提示；运行 node plugins/token-meter/scripts/fetch-holidays.mjs 可刷新。
+            </Text>
+          </Box>
+        ) : null}
+        {hiddenMsgs > 0 ? (
           <Text size="caption" dimColor>
-            另有 {hidden} 条更早的消息未显示（命令行报告会列出全部）。
+            另有 {hiddenMsgs} 条消息未显示（点「显示全部消息」看本会话的全部消息）。
+          </Text>
+        ) : null}
+        {!msgMachine && machineCount > 0 ? (
+          <Text size="caption" dimColor>
+            另有 {machineCount} 条后台任务/应用通知，不是你发的消息，默认不列出（用量已计入合计）。
+          </Text>
+        ) : null}
+        {view.hiddenRows > 0 ? (
+          <Text size="caption" dimColor>
+            另有 {view.hiddenRows} 条更早的消息不在面板里（转录只保留最近 {view.rows.length} 条；命令行报告会列出全部）。
           </Text>
         ) : null}
         {view.source === 'live' ? (
@@ -2005,10 +2434,16 @@ export const register: Register = on => {
         {about ? (
           <Box flexDirection="column" gap="xs">
             <Text size="caption" dimColor>
-              你：读取对话加上你的新消息的费用。Claude：为回答所做的一切，思考、写作、工具、代理和顾问。
+              输入：读取对话上下文加上你的新消息的费用。输出：Claude 为回答所做的一切，思考、写作、工具、代理和顾问。
             </Text>
             <Text size="caption" dimColor>
               人民币是按 API 标价折算的等价费用，仅供比较；订阅不会实际收取。汇率见「关于这些数字」。
+            </Text>
+            <Text size="caption" dimColor>
+              忙闲时的节假日来自 holiday-cn（MIT、免密钥、按国务院公告转录），已收录 {HOLIDAY_FIRST_YEAR}–{HOLIDAY_LAST_YEAR} 年。
+            </Text>
+            <Text size="caption" dimColor>
+              超过该年份面板会提示，可用 node plugins/token-meter/scripts/fetch-holidays.mjs 刷新。
             </Text>
             <Text size="caption" dimColor>
               {weeklyNote(calib, now)}
@@ -2043,11 +2478,42 @@ export const register: Register = on => {
         ) : null}
         {priceBar}
         {session}
-        {calendar}
+        {filter}
         {weekly}
         {cache}
         {chart}
-        {label('messages-label', '消息', '最新的在前')}
+        <Box key="messages-label" flexDirection="column" gap="xs" marginTop="lg">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" weight="medium" dimColor>
+              消息 · 最新的在前
+            </Text>
+            <Box flexDirection="row" gap="xs">
+              <Button key="msg-machine" plain dimColor={!msgMachine} label={msgMachine ? '[含后台通知]' : '含后台通知'} onPress={() => setMsg({ msgMachine: !msgMachine })} />
+              <Button key="msg-all" plain dimColor label={msgAll ? '只看最近' : '显示全部消息'} onPress={() => setMsg({ msgAll: !msgAll })} />
+            </Box>
+          </Box>
+          <Box flexDirection="row" gap="xs" alignItems="center">
+            <Text size="caption" dimColor>
+              时间
+            </Text>
+            {([
+              ['today', '今天'],
+              ['yesterday', '昨天'],
+              ['week', '近 7 天'],
+              ['all', '全部'],
+            ] as const).map(([k, name]) => (
+              <Button key={`msg-t-${k}`} plain dimColor={msgTime !== k} label={msgTime === k ? `[${name}]` : name} onPress={() => setMsg({ msgTime: k })} />
+            ))}
+          </Box>
+          {/* The fixed filters stay. This one follows the calendar: pick any
+              day (or a range) above, then list only its messages here. */}
+          <Box flexDirection="row" gap="xs" alignItems="center">
+            <Button key="msg-t-picked" plain dimColor={msgTime !== 'picked'} label={msgTime === 'picked' ? '[指定日]' : '指定日'} onPress={() => setMsg({ msgTime: 'picked' })} />
+            <Text size="caption" dimColor wrap="truncate-end">
+              {pickedName} · 跟上面日历选中的那天，区间则按整段
+            </Text>
+          </Box>
+        </Box>
         {rowNodes}
         {notes}
       </Box>
@@ -2072,14 +2538,14 @@ export const register: Register = on => {
     let warn = false
     if (e.props.isWorking && last && last.open) {
       const n = last.mainReqs + last.agentReqs
-      line = `● 本条消息截至目前：你 ${fmtMoney(last.you)} · Claude ${fmtMoney(last.claude)} · ${n} 次请求`
+      line = `● 本条消息截至目前：输入 ${fmtMoney(last.you)} · 输出 ${fmtMoney(last.claude)} · ${n} 次请求`
     } else if (est.state === 'cold') {
       warn = true
       line = `▲ 缓存已于 ${fmtDuration(est.idleMs - ttlMs(ttl))}前过期：下一条消息将重写 ${fmtTokens(est.contextTokens)} tokens ≈ ${fmtMoney(est.coldUsd)}（热缓存：${fmtMoney(est.warmUsd)}）`
     } else if (est.state === 'compacted') {
       line = '↺ 对话已压缩：你的下一条消息将根据摘要重建缓存'
     } else if (est.state === 'warm') {
-      line = `◷ 缓存有效，还剩 ${fmtDuration(est.msLeft)} · 下一条消息约 ${fmtMoney(est.warmUsd)} 重读 ${fmtTokens(est.contextTokens)}${last ? ` · 上一条：你 ${fmtMoney(last.you)}，Claude ${last.estimated ? '≈' : ''}${fmtMoney(last.claude)}` : ''}`
+      line = `◷ 缓存有效，还剩 ${fmtDuration(est.msLeft)} · 下一条消息约 ${fmtMoney(est.warmUsd)} 重读 ${fmtTokens(est.contextTokens)}${last ? ` · 上一条：输入 ${fmtMoney(last.you)}，输出 ${last.estimated ? '≈' : ''}${fmtMoney(last.claude)}` : ''}`
     } else {
       return next(e)
     }

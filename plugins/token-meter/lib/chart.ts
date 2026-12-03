@@ -183,7 +183,7 @@ export function chartSlots(rows: readonly MeterRow[], width = 360, height = 92):
   const axis =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${f.left}" height="${height}" viewBox="0 0 ${f.left} ${height}" ${FONT}>` +
     `<text x="${f.left - 5}" y="${(f.y(f.max) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">${esc(fmtMoney(f.max))}</text>` +
-    `<text x="${f.left - 5}" y="${(f.y(0) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">$0</text></svg>`
+    `<text x="${f.left - 5}" y="${(f.y(0) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">${esc(fmtMoney(0))}</text></svg>`
   const slots = list.map((r, i) => {
     const w = f.band
     // The dashes carry on from the slot before (a 5 px pattern).
@@ -207,7 +207,7 @@ export function miniChartSvg(rows: readonly MeterRow[], width = 360, height = 12
   // One faint line at the top value; the baseline is drawn after the bars.
   parts.push(`<line x1="${left}" x2="${width - right}" y1="${y(max).toFixed(1)}" y2="${y(max).toFixed(1)}" stroke="${GRID}" stroke-width="1" stroke-dasharray="2 3"/>`)
   parts.push(`<text x="${left - 5}" y="${(y(max) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">${esc(fmtMoney(max))}</text>`)
-  parts.push(`<text x="${left - 5}" y="${(y(0) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">$0</text>`)
+  parts.push(`<text x="${left - 5}" y="${(y(0) + 3.5).toFixed(1)}" text-anchor="end" font-size="9" fill="${MUTED}">${esc(fmtMoney(0))}</text>`)
   list.forEach((r, i) => {
     const tip = `#${r.n}: you ${fmtMoney(r.you)}, Claude ${r.estimated ? '≈' : ''}${fmtMoney(r.claude)}${isColdRow(r) ? ' - cache had lapsed' : ''}\n${r.prompt.slice(0, 80)}`
     parts.push(`<g><title>${esc(tip)}</title>`)
@@ -231,41 +231,3 @@ export function sparkline(rows: readonly MeterRow[], width = 30): string {
   return list.map(r => (max > 0 ? glyphs[Math.min(7, Math.floor((r.total / max) * 7.999))] : glyphs[0])).join('')
 }
 
-// ---------------------------------------------------------------- the calendar
-
-/** One day in the calendar strip. */
-export type DayCell = {
-  /** Short label, "12-02"; also the tooltip's date. */
-  label: string
-  /** What the day cost, in the pane's plan. */
-  usd: number
-  today: boolean
-}
-
-/**
- * A strip of days, oldest first: one square per day, darker the more the day
- * cost, a square outline on today. The square is sized to the pane's width, so
- * the strip always fills the row it sits on; a day with no messages is the
- * faint rail, not an empty gap, so the shape of the fortnight reads at a glance.
- */
-export function calendarSvg(days: readonly DayCell[]): string {
-  const n = days.length
-  if (!n) return svgDoc(1, 1, '')
-  // A fixed square, so the strip is the same shape on a wide and a narrow pane;
-  // fourteen of them fit the pane's narrowest width.
-  const gap = 3
-  const cell = 14
-  const w = cell * n + gap * (n - 1)
-  const max = Math.max(...days.map(d => d.usd), 1e-9)
-  const parts = days.map((d, i) => {
-    const x = i * (cell + gap)
-    const t = d.usd > 0 ? Math.min(1, d.usd / max) : 0
-    // The tone follows the day's share of the busiest day: a faint floor, so a
-    // small day still shows as used.
-    const fill = d.usd > 0 ? CLAUDE_COLOR : TRACK
-    const alpha = d.usd > 0 ? (0.16 + 0.84 * t).toFixed(2) : '1'
-    const stroke = d.today ? ` stroke="${NEUTRAL_COLOR}" stroke-width="1"` : ''
-    return `<rect x="${px(x)}" y="0" width="${px(cell)}" height="${px(cell)}" rx="3" fill="${fill}" fill-opacity="${alpha}"${stroke}><title>${esc(d.label)} ${esc(fmtMoney(d.usd))}</title></rect>`
-  })
-  return svgDoc(w, cell, parts.join(''))
-}

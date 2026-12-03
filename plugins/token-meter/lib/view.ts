@@ -14,12 +14,12 @@ import type {
   MeterView,
 } from '../types/index.d.ts'
 import { priceFor } from './pricing.ts'
-import { priceActive } from './plan.ts'
+import { activePlan, priceActive } from './plan.ts'
 import type { ParsedTranscript } from './transcript.ts'
 import type { Exchange, ExchangeReport, Req, SessionReport, Ttl } from './usage.ts'
 import { analyzeSession, cacheWrites, promptTokens, requestCost, totalTokens, ZERO_TOKENS } from './usage.ts'
 import type { SpendSeries } from './weekly.ts'
-import { addSpend, decodeSpend, encodeSpend, KEEP_MS, spendByMinute } from './weekly.ts'
+import { addSpend, decodeCounts, decodeSpend, encodeCounts, encodeSpend, KEEP_MS, spendByMinute } from './weekly.ts'
 
 /** Messages kept in the view (the newest). */
 export const MAX_ROWS = 300
@@ -136,12 +136,18 @@ function toRow(rep: ExchangeReport, opts: { live: boolean; open: boolean; detail
   // limits are measured in Claude dollars and a DeepSeek plan would shrink them.
   let subUsd = 0
   for (const r of rep.ex.reqs) subUsd += requestCost(r, priceFor, opts.unknownWrites)
+  // Every request this exchange made, main thread and agents alike: one model
+  // id when they all agree, otherwise 'mixed'. The pane shows it on each row
+  // regardless of which price table is selected above.
+  const models = new Set(rep.ex.reqs.map(r => r.model).filter(Boolean))
+  const model = models.size === 1 ? [...models][0]! : models.size > 1 ? 'mixed' : ''
   const row: MeterRow = {
     id: rep.ex.id,
     n: rep.ex.n,
     at: rep.ex.at,
     prompt: rep.ex.prompt,
     origin: rep.ex.origin,
+    model,
     you: rep.you.usd,
     claude: rep.claude.usd,
     total: rep.total.usd,
@@ -227,15 +233,15 @@ export function reqOfLastMain(m: MeterLastMain | undefined, ttl: Ttl): Req | und
  * request is counted in two chats' ledgers. A request's dollars go to the
  * minute it was sent in, as a live one does.
  */
-function ownSpend(parsed: ParsedTranscript, ownSession: string | undefined, now: number): SpendSeries {
+function ownSeries(parsed: ParsedTranscript, ownSession: string | undefined, now: number, valueOf: (r: Req) => number, from: number): SpendSeries {
   const items: { at: number; usd: number }[] = []
   const add = (r: Req) => {
     if (ownSession && r.session && r.session !== ownSession) return
-    items.push({ at: r.sentAt ?? r.at, usd: requestCost(r, priceFor) })
+    items.push({ at: r.sentAt ?? r.at, usd: valueOf(r) })
   }
   for (const r of parsed.preamble) add(r)
   for (const ex of parsed.exchanges) for (const r of ex.reqs) add(r)
-  return spendByMinute(items, now - KEEP_MS)
+  return spendByMinute(items, from)
 }
 
 /**
@@ -259,6 +265,7 @@ export function buildTranscriptView(parsed: ParsedTranscript, ttlFallback: Ttl, 
     ttl,
     source: 'transcript',
     builtAt: now,
+    plan: activePlan(),
   }
   if (parsed.sessionId) view.sessionId = parsed.sessionId
   if (parsed.title) view.title = parsed.title
@@ -266,7 +273,15 @@ export function buildTranscriptView(parsed: ParsedTranscript, ttlFallback: Ttl, 
   if (lm) view.lastMain = lm
   if (parsed.compactedAt !== undefined) view.compactedAt = parsed.compactedAt
   if (report.estimatedRequests) view.estimatedRequests = report.estimatedRequests
-  view.spend = encodeSpend(ownSpend(parsed, ownSession, now))
+  // Three views of the same minutes. `spend` stays at Claude's own prices: the
+  // weekly-share ledger is measured in those dollars and must not follow a
+  // plan switch. The filter needs the other two, so its figures move with the
+  // chosen model and can report tokens as well as money.
+  view.spend = encodeSpend(ownSeries(parsed, ownSession, now, r => requestCost(r, priceFor), now - KEEP_MS))
+  // The filter can page back through any month of the chat, so its two series
+  // keep the whole transcript, not just the ledger's last eight days.
+  view.spendActive = encodeSpend(ownSeries(parsed, ownSession, now, r => requestCost(r, priceActive, ttl), -Infinity))
+  view.spendTokens = encodeCounts(ownSeries(parsed, ownSession, now, r => totalTokens(r.tokens), -Infinity))
   return view
 }
 
@@ -425,6 +440,37 @@ export function chatSpend(base: MeterView | null, live: readonly LiveExchange[],
 }
 
 /**
+ * The same minutes as `chatSpend`, but for the pane's filter rather than the
+ * ledger: either priced with the plan now selected (`active`), or counted in
+ * tokens (`tokens`). Rebuilt with the view on a plan switch, so switching from
+ * Flash to Pro changes what the calendar adds up to. The weekly ledger keeps
+ * calling `chatSpend`, which stays at Claude's own prices.
+ */
+export function chatSeriesFor(
+  base: MeterView | null,
+  live: readonly LiveExchange[],
+  extras: readonly LiveReq[],
+  ttl: Ttl,
+  which: 'active' | 'tokens',
+): SpendSeries {
+  const mark = base?.lastMain?.at ?? -Infinity
+  const readAt = base?.source === 'transcript' ? base.builtAt : -Infinity
+  const items: { at: number; usd: number }[] = []
+  const add = (r: LiveReq) => {
+    const req = reqOfLive(r, ttl)
+    items.push({ at: r.at, usd: which === 'tokens' ? totalTokens(req.tokens) : requestCost(req, priceActive, ttl) })
+  }
+  for (const l of live) {
+    for (const r of l.reqs) {
+      if (!heldByTranscript(r, mark, readAt)) add(r)
+    }
+  }
+  for (const x of extras) add(x)
+  const stored = which === 'tokens' ? decodeCounts(base?.spendTokens) : decodeSpend(base?.spendActive)
+  return addSpend(stored, spendByMinute(items, -Infinity))
+}
+
+/**
  * Adds the live exchanges that start after the base view's last message and
  * the background requests the transcript never records, and attaches the
  * plan-limit changes recorded live to the messages they belong to.
@@ -565,6 +611,9 @@ export function withLive(
     ttl,
     source: base?.source === 'transcript' ? 'transcript' : fresh.length ? 'live' : base?.source ?? 'none',
     builtAt: now,
+    // The transcript's own plan, not the live rows': the pane uses this to tell
+    // whether the whole view must be re-read when the selected model changes.
+    plan: base?.plan ?? activePlan(),
   }
   if (base?.sessionId) view.sessionId = base.sessionId
   if (base?.title) view.title = base.title

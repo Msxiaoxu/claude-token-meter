@@ -28,6 +28,8 @@ export type MeterRow = {
   prompt: string
   /** "human", "task-notification", "queued", ... */
   origin: string
+  /** The model that actually ran this exchange (one id, or 'mixed'). */
+  model?: string
   /** Counted from live hook data, not yet from the transcript. */
   live?: boolean
   /** The turn is still running. */
@@ -128,8 +130,19 @@ export type MeterView = {
   /**
    * The session's own spend by the minute, encoded (lib/weekly.ts), for the
    * weekly-share ledger. Only a transcript's view has it; the drawn view does not.
+   * Priced at Claude's own list prices whatever plan the pane shows.
    */
   spend?: string
+  /** The same minutes priced with the plan currently selected: what the filter adds up. */
+  spendActive?: string
+  /** The same minutes counted in tokens, encoded as whole numbers (lib/weekly.ts). */
+  spendTokens?: string
+  /**
+   * The price table this view's money was computed with. The pane compares it
+   * with the selected plan: a mismatch means the transcript must be read again
+   * (reprice), so switching models really moves every figure, old messages too.
+   */
+  plan?: 'deepseek-flash' | 'deepseek-pro' | 'claude'
 }
 
 /** The weekly-share calibration as last worked out from every chat's ledger (lib/weekly.ts). */
@@ -254,6 +267,28 @@ export type MeterUi = {
   flash?: string
   /** The pane shows sample data (lib/demo.ts) instead of this chat's: `/token-meter demo` turns it on and off. */
   demo?: boolean
+  /** The calendar/hour filter as last left; null means its defaults. */
+  tf?: {
+    month: string
+    dm: 'day' | 'range'
+    d1: string | null
+    d2: string | null
+    hm: 'span' | 'pick'
+    hs: number
+    he: number
+    hp: boolean
+    picked: number[]
+  } | null
+  /** List every message of the chat, not just the newest few. */
+  msgAll?: boolean
+  /** Include notices the app or a background task wrote, which are not messages you sent. */
+  msgMachine?: boolean
+  /** Which days of messages to list. 'picked' follows the day (or range) selected in the calendar above. */
+  msgTime?: 'today' | 'yesterday' | 'week' | 'all' | 'picked'
+  /** A model switch is being repriced in the background: the pane switches the bracket at once and says so. */
+  pricing?: { plan: 'deepseek-flash' | 'deepseek-pro' | 'claude'; at: number }
+  /** Messages whose full prompt text is open, by row id. */
+  fullMsgs?: string[]
 }
 
 declare module 'claude-code' {
