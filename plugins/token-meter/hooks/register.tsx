@@ -715,6 +715,12 @@ function shiftMonth(month: string, delta: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 
+/** First and last day keys of a month, for the 本月 shortcut. */
+function monthBounds(month: string): [string, string] {
+  const [y, m] = month.split('-').map(Number) as [number, number]
+  return [`${month}-01`, `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`]
+}
+
 function datesBetween(a: string, b: string): string[] {
   const out: string[] = []
   const [lo, hi] = a <= b ? [a, b] : [b, a]
@@ -1747,7 +1753,17 @@ export const register: Register = on => {
         : tf.hp
           ? `起点 ${String(tf.hs).padStart(2, '0')}:00，点终点`
           : `${String(tf.hs).padStart(2, '0')}:00 – ${tf.he === 23 ? '24:00' : `${tf.he + 1}:00`}`
-    const dayDesc = !tf.d1 ? '点一个日期' : tf.dm === 'range' ? (tf.d2 ? `${tf.d1.slice(5)} – ${tf.d2.slice(5)} · ${selDays.length} 天` : `${zhDay(tf.d1)}，点第二个日期`) : zhDay(tf.d1)
+    // A shortcut for the real current month. It only changes which days are
+    // picked (and pages the grid back so the whole selection is visible); the
+    // hour window is left alone, so a chosen time band survives the switch.
+    const curMonth = dateKey(now).slice(0, 7)
+    const [monthFirst, monthLast] = monthBounds(curMonth)
+    const wholeMonth = tf.dm === 'range' && tf.d1 === monthFirst && tf.d2 === monthLast
+    // A range may cross months: its two ends can be clicked in either order,
+    // and paging with ‹ › never drops the first day. Read it out in date order.
+    const d1 = tf.d1 ?? ''
+    const [rangeLo, rangeHi] = tf.d2 ? (d1 <= tf.d2 ? [d1, tf.d2] : [tf.d2, d1]) : [d1, null]
+    const dayDesc = !tf.d1 ? '点一个日期' : tf.dm === 'range' ? (rangeHi ? `${rangeLo.slice(5)} – ${rangeHi.slice(5)} · ${selDays.length} 天` : `${zhDay(tf.d1)}，点第二个日期（可翻月）`) : zhDay(tf.d1)
 
     // One button per day, no figure under the date (the readout below shows
     // the day's money). Today and the selection are marked only by their
@@ -1780,6 +1796,13 @@ export const register: Register = on => {
           </Text>
           <Button key="tf-next" plain dimColor label="›" onPress={() => setTf({ month: shiftMonth(tf.month, 1) })} />
           <Box flexGrow={1} />
+          <Button
+            key="tf-month"
+            plain
+            dimColor={!wholeMonth}
+            label={wholeMonth ? '[本月]' : '本月'}
+            onPress={() => setTf({ dm: 'range', d1: monthFirst, d2: monthLast, month: curMonth })}
+          />
           <Button key="tf-today" plain dimColor label="今天" onPress={() => setTf({ d1: dateKey(now), d2: null, month: tf.month })} />
         </Box>
         <Box flexDirection="row" alignItems="center" gap="sm">

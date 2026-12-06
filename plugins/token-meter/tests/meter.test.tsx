@@ -866,3 +866,112 @@ test('switching models reprices transcript history too, not just live rows', asy
   expect(await inputText()).not.toBe(flash)
   await ui.unmount()
 })
+
+/** Local day key, the same one the calendar grid uses. */
+function dayKeyOf(ms: number): string {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Last day key of a month. */
+function monthEnd(month: string): string {
+  const [y, m] = month.split('-').map(Number) as [number, number]
+  return `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`
+}
+
+test('the headline message/token count is the whole chat, never the filtered window', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  engine(on, [WARM, WARM], [[]])
+  chatAt(on, 'sess-own')
+
+  await $.turn.start({ text: 'one', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+  await clock.advance(1_000)
+  await $.turn.start({ text: 'two', turnId: 't2' })
+  await runStep($ as never, 't2', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const headline = async (): Promise<string> =>
+    JSON.stringify((await ui.find({ type: 'Text', text: /^\d+ 条消息 · [\d.]+M tokens$/ }))?.children ?? [])
+  const before = await headline()
+  expect(before).not.toBe('[]')
+  // Empty the filter's hour set: its readout drops to zero, but the headline
+  // above must go on counting every message this chat ever sent.
+  await ui.press({ key: 'tf-hm-pick' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /· 点小时选择$/ })).toBeDefined()
+  expect(await headline()).toBe(before)
+  await ui.unmount()
+})
+
+test('本月 selects the whole current month as a range and pages back to it', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  chatAt(on, 'sess-own')
+
+  await $.turn.start({ text: 'one', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  const month = dayKeyOf(NOW).slice(0, 7)
+  const last = monthEnd(month)
+  const days = +last.slice(8)
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'tf-month' }))?.props.label).toBe('本月')
+  // Page away first: the shortcut must bring the grid back to this month.
+  await ui.press({ key: 'tf-prev' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tf-month' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'tf-dm-range' }))?.props.label).toBe('[区间]')
+  expect((await ui.find({ key: 'tf-month' }))?.props.label).toBe('[本月]')
+  expect(await ui.find({ type: 'Text', text: `${month.replace('-', ' 年 ')} 月` })).toBeDefined()
+  // The readout names the full month. The hour window is left as it was.
+  expect(await ui.find({ type: 'Text', text: `${month.slice(5)}-01 – ${month.slice(5)}-${String(days).padStart(2, '0')} · ${days} 天 · 00:00 – 24:00` })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a day range can cross a month boundary, and paging keeps the first day', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  chatAt(on, 'sess-own')
+
+  await $.turn.start({ text: 'one', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  const today = dayKeyOf(NOW)
+  const month = today.slice(0, 7)
+  const [y, m] = month.split('-').map(Number) as [number, number]
+  const prev = new Date(y, m - 2, 1)
+  const prevMonth = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`
+  const prevKey = `${prevMonth}-15`
+  const span = Math.round((Date.parse(`${today}T00:00:00`) - Date.parse(`${prevKey}T00:00:00`)) / 86_400_000) + 1
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tf-dm-range' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: `tf-day-${today}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /，点第二个日期/ })).toBeDefined()
+  // Paging back a month must not drop the placed first day.
+  await ui.press({ key: 'tf-prev' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /，点第二个日期/ })).toBeDefined()
+  // Finish the range in the previous month: the readout spans both months,
+  // ordered by date rather than by the order the two days were clicked.
+  await ui.press({ key: `tf-day-${prevKey}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: `${prevMonth.slice(5)}-15 – ${today.slice(5)} · ${span} 天 · 00:00 – 24:00` })).toBeDefined()
+  await ui.unmount()
+})
