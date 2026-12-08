@@ -1044,3 +1044,55 @@ test('the workspace list still shows every session when the filter hits no day',
   expect(await ui.find({ type: 'Text', text: /本时段无记录/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('the workspace session list has its own time filter, and the calendar alone never filters it', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+  await $.command.run({ command: 'token-meter', args: 'workspace-demo' } as never)
+
+  const yesterday = dayKeyOf(NOW - 86_400_000)
+  const first = /示例会话：改首页文案/
+  const second = /示例会话：续聊分支/
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Default: every session, with the list's own time filter on "全部".
+  expect((await ui.find({ key: 'ws-t-all' }))?.props.label).toBe('[全部]')
+  expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
+
+  // Picking a calendar day changes the reading, not the list.
+  await ui.press({ key: `ws-day-${yesterday}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /本时段命中 0 个/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
+
+  // The list's own "昨天" really filters: neither sample session was active then.
+  await ui.press({ key: 'ws-t-yesterday' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'ws-t-yesterday' }))?.props.label).toBe('[昨天]')
+  expect(await ui.find({ type: 'Text', text: first })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: second })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /范围没有会话/ })).toBeDefined()
+
+  // "全部" restores the list; "指定日" is the only mode that follows the calendar.
+  await ui.press({ key: 'ws-t-all' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
+  await ui.press({ key: 'ws-t-picked' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: first })).toBeUndefined()
+  await ui.press({ key: 'ws-tf-today' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
+  await ui.unmount()
+})

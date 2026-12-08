@@ -340,8 +340,10 @@ export type MeterUi = {
   fullMsgs?: string[]
   /** Which view the pane shows: this chat, or every session in its project directory. */
   tab?: 'session' | 'workspace'
-  /** List every session of the workspace, not just the newest twenty. */
+  /** List every session of the workspace, not just the highest-cost twenty. Defaults to true. */
   wsAll?: boolean
+  /** Which days of workspace sessions to list. 'picked' follows the calendar's day/range. */
+  wsTime?: 'today' | 'yesterday' | 'week' | 'all' | 'picked'
 }
 
 declare module 'claude-code' {

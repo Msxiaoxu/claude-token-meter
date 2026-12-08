@@ -30,6 +30,7 @@ import type {
   MeterView,
   WeeklyState,
   WorkspaceBucket,
+  WorkspaceSession,
   WorkspaceView,
 } from '../types/index.d.ts'
 import type { MeterPart } from '../lib/chart.ts'
@@ -107,7 +108,7 @@ const LIVE = atom({ plugin: 'token-meter', key: 'live' } as const, { exchanges: 
 const LIMIT_LOG = atom({ plugin: 'token-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
 const MEASURE = atom({ plugin: 'token-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
 const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, null)
-const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgAll: false, msgMachine: false, msgTime: 'all' as const, pricing: null, fullMsgs: [] as string[] }, { shape: 'ui-6' })
+const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgAll: false, msgMachine: false, msgTime: 'all' as const, pricing: null, fullMsgs: [] as string[], tab: 'session' as const, wsAll: true, wsTime: 'all' as const }, { shape: 'ui-7' })
 const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
 const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
 const WORKSPACE = atom({ plugin: 'token-meter', key: 'workspace' } as const, null, { shape: 'workspace-2' })
@@ -684,6 +685,9 @@ type TimeFilter = {
   hp: boolean // a span start is placed, waiting for its end
   picked: number[] // hours toggled on, in pick mode
 }
+
+/** The workspace session list has its own day filter, independent of the calendar above. */
+type WsTime = 'today' | 'yesterday' | 'week' | 'all' | 'picked'
 
 /** A day key in the machine's own time zone: the clock every timestamp is shown in. */
 function dateKey(ms: number): string {
@@ -1310,10 +1314,10 @@ type WorkspacePaneArgs = {
   ui: MeterUi
   ws: WorkspaceView | null
   tabs: any
-  /** Writes the shared time filter; `$` stays in the pane's own closure. */
+  /** Writes the calendar/hour filter; `$` stays in the pane's own closure. */
   setTf: (patch: Partial<TimeFilter>) => void
-  /** Flips "show every session" in the UI atom. */
-  toggleAll: () => void
+  /** Writes the session list's independent controls; `$` stays in the pane's closure. */
+  setWs: (patch: { wsAll?: boolean; wsTime?: WsTime }) => void
   /** Starts a fresh scan of the project folder. */
   scan: () => void
 }
@@ -1328,7 +1332,7 @@ type WorkspacePaneArgs = {
  * hundreds of transcripts the mod's own runtime must not read one by one.
  */
 function WorkspacePane(a: WorkspacePaneArgs) {
-  const { Box, Text, Button, Svg, W, now, planKey, planShort, ui, ws, tabs, setTf, toggleAll, scan } = a
+  const { Box, Text, Button, Svg, W, now, planKey, planShort, ui, ws, tabs, setTf, setWs, scan } = a
 
   if (!ws) {
     return (
@@ -1344,6 +1348,29 @@ function WorkspacePane(a: WorkspacePaneArgs) {
   const t = ws.totals
   const name = ws.label ?? workspaceTailOf(ws.dir)
   const tf: TimeFilter = ui.tf ?? defaultTf(now)
+  // The session list has its own day filter. The calendar above only changes
+  // the readout; `指定日` is the one control that intentionally follows it.
+  const wsTime: WsTime = ui.wsTime ?? 'all'
+  const wsAll = ui.wsAll !== false
+  const todayK = dateKey(now)
+  const yesterdayK = dateKey(now - 86_400_000)
+  const weekStart = keyDate(todayK) - 6 * 86_400_000
+  const shortDay = (k: string): string => `${+k.slice(5, 7)}/${+k.slice(8)}`
+  const pickedHi = tf.dm === 'range' && tf.d2 ? tf.d2 : tf.d1
+  const [pickedLo, pickedUp] = tf.d1 && pickedHi ? (tf.d1 <= pickedHi ? [tf.d1, pickedHi] : [pickedHi, tf.d1]) : [null, null]
+  const pickedName = !tf.d1 ? '先在日历选日期' : tf.dm === 'range' && tf.d2 ? `${shortDay(tf.d1)}–${shortDay(tf.d2)}` : shortDay(tf.d1)
+  const sessionDays = (s: WorkspaceSession): string[] => [...new Set([...s.buckets.map(b => b.k.slice(0, 10)), dateKey(s.last)])]
+  const inWsTime = (s: WorkspaceSession): boolean => {
+    if (wsTime === 'all') return true
+    const days = sessionDays(s)
+    if (wsTime === 'today') return days.includes(todayK)
+    if (wsTime === 'yesterday') return days.includes(yesterdayK)
+    if (wsTime === 'picked') {
+      if (!pickedLo || !pickedUp) return true
+      return days.some(d => d >= pickedLo && d <= pickedUp)
+    }
+    return days.some(d => keyDate(d) >= weekStart)
+  }
 
   if (!ws.sessions.length) {
     return (
@@ -1662,15 +1689,15 @@ function WorkspacePane(a: WorkspacePaneArgs) {
     </Box>
   )
 
-  const wsAll = ui.wsAll === true
-  // The list is the whole folder, not just the hours the filter picked. A
-  // project's sessions usually sit on days the user is not filtering, and an
-  // empty list hides the very thing this tab is for. The selected band decides
-  // the reading above and which session sorts first; every session still shows
-  // what it cost in total.
+  // The calendar above never filters this list by itself. The list's own time
+  // buttons do; `指定日` is the only mode that reads the calendar's days. By
+  // default every session in the directory tree is listed, newest work first
+  // within the same total spend.
+  const sortByPicked = wsTime === 'picked' && !!pickedLo
   const rows = ws.sessions
+    .filter(inWsTime)
     .map(s => ({ s, w: perSession.get(s.id) ?? { usd: 0, tokens: 0, msgs: 0 } }))
-    .sort((x, y) => y.w.usd - x.w.usd || y.s.usd - x.s.usd || y.s.last - x.s.last)
+    .sort((x, y) => (sortByPicked ? y.w.usd - x.w.usd : 0) || y.s.usd - x.s.usd || y.s.last - x.s.last)
   const shownRows = wsAll ? rows : rows.slice(0, 20)
   const hidden = rows.length - shownRows.length
 
@@ -1699,16 +1726,55 @@ function WorkspacePane(a: WorkspacePaneArgs) {
     </Box>
   ))
 
+  const listFilter = (
+    <Box key="ws-list-filter" flexDirection="column" gap="xs" marginTop="lg">
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Text size="caption" weight="medium" dimColor>
+          会话 · 每个会话用了多少
+        </Text>
+        <Text size="caption" dimColor tabular>
+          列出 {rows.length} / {ws.sessions.length} 个会话 · 本时段命中 {selSessions} 个
+        </Text>
+      </Box>
+      <Box flexDirection="row" gap="xs" alignItems="center">
+        <Text size="caption" dimColor>
+          列表时间
+        </Text>
+        {([
+          ['today', '今天'],
+          ['yesterday', '昨天'],
+          ['week', '近 7 天'],
+          ['all', '全部'],
+        ] as const).map(([k, title]) => (
+          <Button key={`ws-t-${k}`} plain dimColor={wsTime !== k} label={wsTime === k ? `[${title}]` : title} onPress={() => setWs({ wsTime: k })} />
+        ))}
+      </Box>
+      <Box flexDirection="row" gap="xs" alignItems="center">
+        <Button key="ws-t-picked" plain dimColor={wsTime !== 'picked'} label={wsTime === 'picked' ? '[指定日]' : '指定日'} onPress={() => setWs({ wsTime: 'picked' })} />
+        <Text size="caption" dimColor wrap="truncate-end">
+          {pickedName} · 跟上面日历选中的那天或区间；不点它，日历只改上面的读数
+        </Text>
+      </Box>
+    </Box>
+  )
+
   return (
     <Box flexDirection="column">
       {tabs}
       {head}
       {filter}
-      {label('ws-list-label', '会话 · 每个会话用了多少', `${rows.length} 个会话 · 本时段命中 ${selSessions} 个`)}
+      {listFilter}
       {selSessions === 0 ? (
         <Box marginTop="lg">
           <Text size="caption" dimColor wrap="truncate-end">
-            本时段没有记录，下面仍列出当前目录及所有子目录里的全部会话和各自的总用量；点「本月」或换一天可看某段时间的用量。
+            本时段没有记录；会话列表由下面的「列表时间」独立控制，点「全部」可看当前目录树里的所有会话。
+          </Text>
+        </Box>
+      ) : null}
+      {rows.length === 0 ? (
+        <Box marginTop="lg">
+          <Text size="caption" dimColor wrap="truncate-end">
+            这个「列表时间」范围没有会话；点「全部」恢复显示所有会话。
           </Text>
         </Box>
       ) : null}
@@ -1722,7 +1788,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
       ) : null}
       <Box flexDirection="row" gap="sm" marginTop="lg">
         {rows.length > 20 ? (
-          <Button key="ws-all" plain dimColor label={wsAll ? '只看费用最高的 20 个' : `显示全部 ${rows.length} 个会话`} onPress={toggleAll} />
+          <Button key="ws-all" plain dimColor label={wsAll ? '只看费用最高的 20 个' : `显示全部 ${rows.length} 个会话`} onPress={() => setWs({ wsAll: !wsAll })} />
         ) : null}
         <Button key="ws-refresh" plain dimColor label="重新统计" onPress={scan} />
       </Box>
@@ -2156,7 +2222,7 @@ export const register: Register = on => {
         ws,
         tabs,
         setTf: patch => void update($, UI, u => ({ ...u, tf: { ...(u.tf ?? defaultTf(now)), ...patch } })),
-        toggleAll: () => void update($, UI, u => ({ ...u, wsAll: !u.wsAll })),
+        setWs: patch => void update($, UI, u => ({ ...u, ...patch })),
         scan: () => void scanWorkspace($, planKey),
       })
     }
