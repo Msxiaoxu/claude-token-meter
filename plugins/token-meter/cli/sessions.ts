@@ -88,6 +88,64 @@ export function listSessions(root = projectsRoot(), onlyProject?: string): Sessi
   return out.sort((a, b) => b.mtimeMs - a.mtimeMs)
 }
 
+/** The real cwd written near the start of a transcript, without reading the whole (huge) file. */
+function transcriptCwd(path: string): string | undefined {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const buf = Buffer.allocUnsafe(256 * 1024)
+    const read = readSync(fd, buf, 0, buf.length, null)
+    const text = buf.subarray(0, read).toString('utf8')
+    for (const line of text.split('\n')) {
+      try {
+        const row = JSON.parse(line) as { cwd?: unknown }
+        if (typeof row.cwd === 'string' && row.cwd) return row.cwd
+      } catch {
+        // A partial final line or a non-JSON record is not the cwd.
+      }
+    }
+  } catch {
+    // vanished / unreadable
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  return undefined
+}
+
+const pathKey = (p: string): string => {
+  const s = p.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[A-Za-z]:\//.test(s) ? s.toLowerCase() : s
+}
+
+/** True for the folder itself and anything below it, not for a sibling with the same prefix. */
+function withinFolder(root: string, dir: string): boolean {
+  const a = pathKey(root)
+  const b = pathKey(dir)
+  return b === a || b.startsWith(`${a}/`)
+}
+
+/**
+ * Sessions for a local folder and every folder below it, including git worktrees.
+ *
+ * Claude Code flattens a cwd into one project-folder name, so a child keeps the
+ * parent's slug as a prefix. That alone is ambiguous (`repo/worktree` and
+ * `repo-other` can both start with `repo-`), so candidate transcripts are also
+ * checked for their real `cwd`. Old files without a cwd fall back to the slug.
+ */
+export function listWorkspaceSessions(root = projectsRoot(), project: string): SessionFile[] {
+  const all = listSessions(root)
+  const candidates = all.filter(f => f.project === project || f.project.startsWith(`${project}-`))
+  const rootFile = candidates.find(f => f.project === project)
+  const rootCwd = rootFile && transcriptCwd(rootFile.path)
+  if (!rootCwd) return candidates
+  const cwds = new Map<string, string | undefined>()
+  return candidates.filter(f => {
+    if (!cwds.has(f.project)) cwds.set(f.project, transcriptCwd(f.path))
+    const cwd = cwds.get(f.project)
+    return !cwd || withinFolder(rootCwd, cwd)
+  })
+}
+
 /** Every agent transcript under <session>/subagents, workflows included: its path and agent id. */
 export function agentFiles(sessionPath: string): { path: string; agentId: string; runId?: string }[] {
   const dir = join(sessionPath.replace(/\.jsonl$/i, ''), 'subagents')

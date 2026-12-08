@@ -26,8 +26,11 @@ import type {
   MeasureState,
   MeterReq,
   MeterRow,
+  MeterUi,
   MeterView,
   WeeklyState,
+  WorkspaceBucket,
+  WorkspaceView,
 } from '../types/index.d.ts'
 import type { MeterPart } from '../lib/chart.ts'
 import {
@@ -107,6 +110,7 @@ const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, n
 const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgAll: false, msgMachine: false, msgTime: 'all' as const, pricing: null, fullMsgs: [] as string[] }, { shape: 'ui-6' })
 const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
 const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
+const WORKSPACE = atom({ plugin: 'token-meter', key: 'workspace' } as const, null, { shape: 'workspace-2' })
 
 /** The weekly ledger: this chat's entry is written within this long of a new request or reading (lib/weekly.ts's SETTLE_MS counts on it). */
 const LEDGER_WRITE_MS = 30_000
@@ -868,6 +872,100 @@ async function findTranscript($: EngineInterface): Promise<{ path: string; sessi
   return null
 }
 
+/**
+ * The project folder this chat's transcript lives in: the workspace the second
+ * tab counts. The transcript's own path is the surest source (its parent folder
+ * is the project's slug); a chat whose path is not known yet falls back to the
+ * session's root or cwd, slugged the way Claude Code names the folder.
+ */
+async function workspaceDirOf($: EngineInterface): Promise<string | null> {
+  const fromPath = (path: string): string | null => {
+    const parts = path.split(/[\\/]/).filter(Boolean)
+    return parts.length >= 2 ? parts[parts.length - 2]! : null
+  }
+  const ref = await read($, TRANSCRIPT)
+  if (ref?.path) return fromPath(ref.path)
+  const found = await findTranscript($)
+  if (found) return fromPath(found.path)
+  for (const get of [() => $.session.root(), () => $.session.cwd()]) {
+    try {
+      const dir = await get()
+      if (dir) return dir.replace(/[^A-Za-z0-9-]/g, '-')
+    } catch {
+      // not known here
+    }
+  }
+  return null
+}
+
+/** A readable tail for a project slug: `D--00-mycode-AI-----claude-token-meter` -> `claude-token-meter`. */
+function workspaceTailOf(slug: string): string {
+  const tail = slug.split(/-{2,}/).pop() ?? slug
+  return tail || slug
+}
+
+/** Loose match: Claude's slug turns every separator into dashes, so compare letters/digits only. */
+const slugLetters = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/**
+ * The real local folder, when the chat's own directory matches the project slug.
+ * Keeping the parent segment in the label makes it read as a path, not as a
+ * cloud workspace id (`worktrees/elastic-cohen-9ffabc`).
+ */
+async function workspaceNameOf($: EngineInterface, slug: string): Promise<{ label: string; path?: string }> {
+  for (const get of [() => $.session.root(), () => $.session.cwd()]) {
+    try {
+      const dir = await get()
+      if (!dir || slugLetters(dir) !== slugLetters(slug)) continue
+      const parts = dir.split(/[\\/]/).filter(Boolean)
+      const tail = parts.pop() ?? ''
+      const parent = parts.pop()
+      return { label: parent ? `${parent}/${tail}` : tail || workspaceTailOf(slug), path: dir }
+    } catch {
+      // not known here
+    }
+  }
+  return { label: workspaceTailOf(slug) }
+}
+
+let wsScanning = false
+
+/**
+ * Reads every session in this chat's folder and all child folders / worktrees through the Node helper and
+ * keeps the snapshot in WORKSPACE. The helper is a separate process because the
+ * mod's runtime cannot walk hundreds of transcripts; its JSON is small (spend
+ * by hour, not every request), so the pane draws it without touching the disk.
+ */
+async function scanWorkspace($: EngineInterface, plan: PlanKey): Promise<void> {
+  if (wsScanning) return
+  wsScanning = true
+  try {
+    const dir = await workspaceDirOf($)
+    if (!dir) {
+      await update($, WORKSPACE, () => null)
+      return
+    }
+    const r = await $.process.run(['node', `${$.plugin.root}/scripts/workspace.ts`, dir, '--plan', plan], { timeoutMs: 300_000 })
+    if (r.exitCode !== 0 || r.isStdoutTruncated || !r.stdout.trim().startsWith('{')) {
+      dbg($, `workspace scan exit ${r.exitCode}${r.isStdoutTruncated ? ' (output cut)' : ''}: ${r.stderr.slice(0, 300)}`)
+      return
+    }
+    const view = JSON.parse(r.stdout) as WorkspaceView
+    // A scan that started before the plan changed must not land as the new plan's.
+    if (!view || view.dir !== dir || view.plan !== plan) return
+    const named = await workspaceNameOf($, dir)
+    if (!view.label) view.label = named.label
+    if (!view.path) view.path = named.path
+    await update($, WORKSPACE, () => view)
+    dbg($, `workspace ${dir}: ${view.sessions.length} sessions, $${view.totals.usd.toFixed(4)}`)
+  } catch (err) {
+    // A transient read leaves the last snapshot standing: better an old figure than a blank tab.
+    dbg($, `workspace scan failed: ${(err as Error).message}`)
+  } finally {
+    wsScanning = false
+  }
+}
+
 /** Re-reads the transcript, folds what it now holds out of the live list, and redraws. */
 async function refresh($: EngineInterface): Promise<void> {
   if (refreshing) {
@@ -1165,6 +1263,478 @@ async function recalibrate($: EngineInterface, force = false): Promise<void> {
 
 // ---------------------------------------------------------------- the module
 
+/** Sample data for the workspace tab, to see its layout before real sessions land. */
+function demoWorkspace(now: number, plan: PlanKey): WorkspaceView {
+  const d = new Date(now)
+  const k = `${dateKey(now)}T${String(d.getHours()).padStart(2, '0')}`
+  return {
+    dir: '__demo__',
+    scope: 'tree',
+    label: '示例项目',
+    plan,
+    builtAt: now,
+    totals: { usd: 12.5, you: 10, claude: 2.5, tokens: 1_000_000, messages: 3, sessions: 2 },
+    sessions: [
+      {
+        id: 'demo-1',
+        title: '示例会话：改首页文案',
+        last: now,
+        msgs: 2,
+        usd: 9,
+        tokens: 800_000,
+        buckets: [{ k, usd: 9, you: 7, claude: 2, tokens: 800_000, msgs: 2 }],
+      },
+      {
+        id: 'demo-2',
+        title: '示例会话：续聊分支',
+        last: now - 3_600_000,
+        msgs: 1,
+        usd: 3.5,
+        tokens: 200_000,
+        copy: true,
+        buckets: [{ k, usd: 3.5, you: 3, claude: 0.5, tokens: 200_000, msgs: 1 }],
+      },
+    ],
+  }
+}
+
+type WorkspacePaneArgs = {
+  Box: any
+  Text: any
+  Button: any
+  Svg?: any
+  W: number
+  now: number
+  planKey: PlanKey
+  planShort: string
+  ui: MeterUi
+  ws: WorkspaceView | null
+  tabs: any
+  /** Writes the shared time filter; `$` stays in the pane's own closure. */
+  setTf: (patch: Partial<TimeFilter>) => void
+  /** Flips "show every session" in the UI atom. */
+  toggleAll: () => void
+  /** Starts a fresh scan of the project folder. */
+  scan: () => void
+}
+
+/**
+ * The workspace tab: every session this project folder holds, folded into one
+ * totals block, the same calendar and hour band the chat tab uses, and a list
+ * of sessions by cost instead of a list of messages.
+ *
+ * It draws from a snapshot (WORKSPACE), not from the disk: scripts/workspace.ts
+ * builds that snapshot in a separate process, because a project can hold
+ * hundreds of transcripts the mod's own runtime must not read one by one.
+ */
+function WorkspacePane(a: WorkspacePaneArgs) {
+  const { Box, Text, Button, Svg, W, now, planKey, planShort, ui, ws, tabs, setTf, toggleAll, scan } = a
+
+  if (!ws) {
+    return (
+      <Box flexDirection="column" gap="xs">
+        {tabs}
+        <Text weight="semibold">当前目录及所有子目录</Text>
+        <Text dimColor>正在统计这个目录和它下面的 worktree / 子目录里的所有会话…首次打开大项目可能要几秒。</Text>
+        <Button key="ws-scan" plain dimColor label="重新统计" onPress={scan} />
+      </Box>
+    )
+  }
+
+  const t = ws.totals
+  const name = ws.label ?? workspaceTailOf(ws.dir)
+  const tf: TimeFilter = ui.tf ?? defaultTf(now)
+
+  if (!ws.sessions.length) {
+    return (
+      <Box flexDirection="column" gap="xs">
+        {tabs}
+        <Text weight="semibold">当前目录及所有子目录 · {name}</Text>
+        <Text dimColor>这个目录和它下面的子目录 / worktree 里还没有可读的会话记录。</Text>
+        <Button key="ws-scan" plain dimColor label="重新统计" onPress={scan} />
+      </Box>
+    )
+  }
+
+  const label = (key: string, title: string, note?: string) => (
+    <Box key={key} flexDirection="row" justifyContent="space-between" alignItems="center" marginTop="lg">
+      <Text size="caption" weight="medium" dimColor>
+        {title}
+      </Text>
+      {note ? (
+        <Text size="caption" dimColor>
+          {note}
+        </Text>
+      ) : null}
+    </Box>
+  )
+
+  const selDays = tf.d1 ? (tf.dm === 'range' && tf.d2 ? datesBetween(tf.d1, tf.d2) : [tf.d1]) : []
+  const selHours = tf.hm === 'pick' ? [...new Set(tf.picked)].sort((x, y) => x - y) : Array.from({ length: tf.he - tf.hs + 1 }, (_, i) => tf.hs + i)
+
+  // One profile per hour over the whole workspace, so the calendar and the band
+  // read a project the same way the chat tab reads a single conversation.
+  const byHour = new Map<string, WorkspaceBucket>()
+  for (const s of ws.sessions) {
+    for (const b of s.buckets) {
+      const cur = byHour.get(b.k)
+      if (!cur) {
+        byHour.set(b.k, { ...b })
+      } else {
+        cur.usd += b.usd
+        cur.you += b.you
+        cur.claude += b.claude
+        cur.tokens += b.tokens
+        cur.msgs += b.msgs
+      }
+    }
+  }
+  const dayUsd = new Map<string, number>()
+  const dayHours = new Map<string, number[]>()
+  for (const [k, b] of byHour) {
+    const d = k.slice(0, 10)
+    const h = +k.slice(11)
+    dayUsd.set(d, (dayUsd.get(d) ?? 0) + b.usd)
+    let cells = dayHours.get(d)
+    if (!cells) {
+      cells = Array.from({ length: 24 }, () => 0)
+      dayHours.set(d, cells)
+    }
+    cells[h]! += b.usd
+  }
+
+  const selDaySet = new Set(selDays)
+  const selHourSet = new Set(selHours)
+  const perSession = new Map<string, { usd: number; tokens: number; msgs: number }>()
+  let selUsd = 0
+  let selTokens = 0
+  let selMsgs = 0
+  let selSessions = 0
+  for (const s of ws.sessions) {
+    let usd = 0
+    let tokens = 0
+    let msgs = 0
+    for (const b of s.buckets) {
+      if (!selDaySet.has(b.k.slice(0, 10)) || !selHourSet.has(+b.k.slice(11))) continue
+      usd += b.usd
+      tokens += b.tokens
+      msgs += b.msgs
+    }
+    perSession.set(s.id, { usd, tokens, msgs })
+    selUsd += usd
+    selTokens += tokens
+    selMsgs += msgs
+    if (usd > 0 || msgs > 0) selSessions += 1
+  }
+  const hourUsd = Array.from({ length: 24 }, () => 0)
+  for (const d of selDays) {
+    const cells = dayHours.get(d)
+    if (cells) for (let h = 0; h < 24; h++) hourUsd[h]! += cells[h]!
+  }
+  const frac = t.usd > 0 ? selUsd / t.usd : 0
+
+  const pickDay = (k: string) => (): void => {
+    if (tf.dm === 'range') {
+      if (!tf.d1 || tf.d2) setTf({ d1: k, d2: null })
+      else setTf({ d2: k })
+    } else {
+      setTf({ d1: k })
+    }
+  }
+  const pickHour = (h: number) => (): void => {
+    if (tf.hm === 'pick') {
+      setTf({ picked: tf.picked.includes(h) ? tf.picked.filter(x => x !== h) : [...tf.picked, h].sort((x, y) => x - y), hp: false })
+    } else if (tf.hp) {
+      setTf({ hs: Math.min(tf.hs, h), he: Math.max(tf.hs, h), hp: false })
+    } else {
+      setTf({ hs: h, he: h, hp: true })
+    }
+  }
+  const PRESETS: [string, string, number, number][] = [
+    ['ws-pre-all', '全天', 0, 23],
+    ['ws-pre-am', '上午', 0, 11],
+    ['ws-pre-pm', '下午', 12, 23],
+    ['ws-pre-night', '夜间', 18, 23],
+    ['ws-pre-work', '09–17', 9, 17],
+  ]
+  const hourLabel = (h: number): string => String(h).padStart(2, '0')
+  const hourOn = (h: number): boolean => (tf.hm === 'pick' ? tf.picked.includes(h) : h >= tf.hs && h <= tf.he)
+  const zhDay = (k: string): string => `${+k.slice(5, 7)} 月 ${+k.slice(8)} 日`
+  const hourDesc =
+    tf.hm === 'pick'
+      ? selHours.length
+        ? `${selHours.length} 个小时（${selHours.map(h => hourLabel(h)).join(' ')} 时）`
+        : '点小时选择'
+      : tf.hp
+        ? `起点 ${hourLabel(tf.hs)}:00，点终点`
+        : `${hourLabel(tf.hs)}:00 – ${tf.he === 23 ? '24:00' : `${tf.he + 1}:00`}`
+  const curMonth = dateKey(now).slice(0, 7)
+  const [monthFirst, monthLast] = monthBounds(curMonth)
+  const wholeMonth = tf.dm === 'range' && tf.d1 === monthFirst && tf.d2 === monthLast
+  const first = tf.d1 ?? ''
+  const [rangeLo, rangeHi] = tf.d2 ? (first <= tf.d2 ? [first, tf.d2] : [tf.d2, first]) : [first, null]
+  const dayDesc = !tf.d1 ? '点一个日期' : tf.dm === 'range' ? (rangeHi ? `${rangeLo.slice(5)} – ${rangeHi.slice(5)} · ${selDays.length} 天` : `${zhDay(tf.d1)}，点第二个日期（可翻月）`) : zhDay(tf.d1)
+
+  const todayKey = dateKey(now)
+  const grid = monthCells(tf.month)
+  const weeks = Array.from({ length: grid.length / 7 }, (_, wi) =>
+    grid.slice(wi * 7, wi * 7 + 7).map(k => {
+      if (!k) return null
+      return {
+        k,
+        hasUsd: (dayUsd.get(k) ?? 0) > 0,
+        dayLabel: String(+k.slice(8)).padStart(2, '0'),
+        bg: selDaySet.has(k) ? SEL_BG : k === todayKey ? TODAY_BG : undefined,
+      }
+    }),
+  )
+
+  const filter = (
+    <Box key="ws-filter" flexDirection="column" gap="xs">
+      {label('ws-tf-label', '按时间筛选')}
+      <Box flexDirection="row" alignItems="center" gap="sm">
+        <Button key="ws-tf-prev" plain dimColor label="‹" onPress={() => setTf({ month: shiftMonth(tf.month, -1) })} />
+        <Text weight="medium" tabular>
+          {tf.month.replace('-', ' 年 ')} 月
+        </Text>
+        <Button key="ws-tf-next" plain dimColor label="›" onPress={() => setTf({ month: shiftMonth(tf.month, 1) })} />
+        <Box flexGrow={1} />
+        <Button
+          key="ws-tf-month"
+          plain
+          dimColor={!wholeMonth}
+          label={wholeMonth ? '[本月]' : '本月'}
+          onPress={() => setTf({ dm: 'range', d1: monthFirst, d2: monthLast, month: curMonth })}
+        />
+        <Button key="ws-tf-today" plain dimColor label="今天" onPress={() => setTf({ d1: dateKey(now), d2: null, month: tf.month })} />
+      </Box>
+      <Box flexDirection="row" alignItems="center" gap="sm">
+        <Button key="ws-tf-dm-day" plain dimColor={tf.dm !== 'day'} label={tf.dm === 'day' ? '[单日]' : '单日'} onPress={() => setTf({ dm: 'day', d2: null })} />
+        <Button key="ws-tf-dm-range" plain dimColor={tf.dm !== 'range'} label={tf.dm === 'range' ? '[区间]' : '区间'} onPress={() => setTf({ dm: 'range', d1: null, d2: null })} />
+        <Box flexGrow={1} />
+        <Text size="caption" dimColor wrap="truncate-end">
+          暖色=今天 · 深色=选中
+        </Text>
+      </Box>
+      <Box flexDirection="row" gap="xs">
+        {['一', '二', '三', '四', '五', '六', '日'].map((w, ci) => (
+          <Box key={`ws-col-${ci}`} flexGrow={1} minWidth={0} flexDirection="column" gap="xs">
+            <Box key={`ws-wd-${w}`} alignItems="center">
+              <Button key={`ws-weekday-${w}`} plain dimColor label={w} onPress={() => undefined} />
+            </Box>
+            {weeks.map((week, wi) => {
+              const c = week[ci]
+              return c ? (
+                <Box key={`ws-d-${c.k}`} alignItems="center" {...(c.bg ? { backgroundColor: c.bg } : {})}>
+                  <Button key={`ws-day-${c.k}`} plain dimColor={!c.hasUsd} label={c.dayLabel} onPress={pickDay(c.k)} />
+                </Box>
+              ) : (
+                <Box key={`ws-e-${wi}-${ci}`} alignItems="center">
+                  <Button key={`ws-empty-${wi}-${ci}`} plain dimColor label=" " onPress={() => undefined} />
+                </Box>
+              )
+            })}
+          </Box>
+        ))}
+      </Box>
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm" marginTop="xs">
+        <Text size="caption" weight="medium" dimColor>
+          当天时段
+        </Text>
+        <Box flexDirection="row" gap="xs">
+          <Button key="ws-hm-span" plain dimColor={tf.hm !== 'span'} label={tf.hm === 'span' ? '[连续]' : '连续'} onPress={() => setTf({ hm: 'span', hp: false })} />
+          <Button key="ws-hm-pick" plain dimColor={tf.hm !== 'pick'} label={tf.hm === 'pick' ? '[挑小时]' : '挑小时'} onPress={() => setTf({ hm: 'pick', hp: false })} />
+        </Box>
+      </Box>
+      {tf.hm === 'span' ? (
+        <Box flexDirection="row" alignItems="center" gap="xs">
+          <Text size="caption" dimColor>
+            快捷
+          </Text>
+          {PRESETS.map(([key, preset, a2, b2]) => (
+            <Button
+              key={key}
+              plain
+              dimColor={!(tf.hm === 'span' && tf.hs === a2 && tf.he === b2)}
+              label={tf.hm === 'span' && tf.hs === a2 && tf.he === b2 && !tf.hp ? `[${preset}]` : preset}
+              onPress={() => setTf({ hm: 'span', hs: a2, he: b2, hp: false })}
+            />
+          ))}
+        </Box>
+      ) : (
+        <Text size="caption" dimColor>
+          点小时可多选，再点一次取消
+        </Text>
+      )}
+      {tf.hm === 'span' ? (
+        <Box flexDirection="row" alignItems="center" gap="xs">
+          <Text size="caption" dimColor>
+            微调
+          </Text>
+          <Button key="ws-hs-dn" plain dimColor={tf.hs <= 0} label="起−" onPress={() => setTf({ hs: Math.max(0, tf.hs - 1) })} />
+          <Button key="ws-hs-up" plain dimColor={tf.hs >= tf.he} label="起+" onPress={() => setTf({ hs: Math.min(tf.he, tf.hs + 1) })} />
+          <Button key="ws-he-dn" plain dimColor={tf.he <= tf.hs} label="止−" onPress={() => setTf({ he: Math.max(tf.hs, tf.he - 1) })} />
+          <Button key="ws-he-up" plain dimColor={tf.he >= 23} label="止+" onPress={() => setTf({ he: Math.min(23, tf.he + 1) })} />
+        </Box>
+      ) : null}
+      {[0, 1].map(r => (
+        <Box key={`ws-hr-${r}`} flexDirection="row" gap="xs">
+          {Array.from({ length: 12 }, (_, i) => {
+            const hr = r * 12 + i
+            const lit = hourOn(hr)
+            return (
+              <Box key={`ws-hc-${hr}`} flexGrow={1} minWidth={0} alignItems="center" {...(lit ? { backgroundColor: SEL_BG } : {})}>
+                <Button key={`ws-h-${hourLabel(hr)}`} plain dimColor={!lit && !(hourUsd[hr]! > 0)} label={hourLabel(hr)} onPress={pickHour(hr)} />
+              </Box>
+            )
+          })}
+        </Box>
+      ))}
+      <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
+        <Box flexDirection="row" alignItems="flex-end" gap="sm" flexShrink={1} minWidth={0}>
+          <Text key="ws-amt" size="title" tabular>
+            {fmtMoney(selUsd)}
+          </Text>
+          <Text weight="semibold" tabular>
+            {fmtTokens(selTokens)} tokens
+          </Text>
+        </Box>
+        <Text size="caption" dimColor wrap="truncate-end">
+          {dayDesc} · {hourDesc} · {selMsgs} 条消息 · {selSessions} 个会话
+        </Text>
+      </Box>
+      {Svg ? (
+        <Svg source={meterSvg(frac, W, 4, CLAUDE_COLOR)} alt={`筛选 ${dayDesc} ${hourDesc}，${fmtMoney(selUsd)}，${fmtTokens(selTokens)} tokens，占工作区 ${Math.round(frac * 100)}%`} height={4} />
+      ) : (
+        <Text dimColor tabular>
+          {bar(frac, 24)} {Math.round(frac * 100)}%
+        </Text>
+      )}
+    </Box>
+  )
+
+  const head = (
+    <Box key="ws-head" flexDirection="column" gap="xs">
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+        <Box flexShrink={1} minWidth={0}>
+          <Text weight="medium" dimColor wrap="truncate-end">
+            当前目录及所有子目录 · {name}
+          </Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text weight="semibold" tabular>
+            {t.sessions} 个会话 · {t.messages} 条消息 · {fmtMillion(t.tokens)} tokens
+          </Text>
+        </Box>
+      </Box>
+      <Box flexDirection="row" alignItems="flex-end" gap="sm">
+        <Text size="title" tabular>
+          {fmtMoney(t.usd)}
+        </Text>
+        <Text dimColor>API 等价 · {planShort}</Text>
+      </Box>
+      {Svg ? <Svg source={splitBarSvg(t.you, t.claude, W, 8)} alt={`输入 ${fmtMoney(t.you)}，输出 ${fmtMoney(t.claude)}`} height={8} /> : null}
+      <Box flexDirection="row" justifyContent="space-between" gap="xs">
+        <Box flexDirection="row" gap="xs" flexShrink={1} minWidth={0}>
+          <Text color={YOU_COLOR}>■</Text>
+          <Text tabular wrap="truncate-end">
+            输入 {fmtMoney(t.you)}
+          </Text>
+        </Box>
+        <Box flexDirection="row" gap="xs" flexShrink={1} minWidth={0}>
+          <Text color={CLAUDE_COLOR}>■</Text>
+          <Text tabular wrap="truncate-end">
+            输出 {fmtMoney(t.claude)}
+          </Text>
+        </Box>
+      </Box>
+      <Text size="caption" dimColor wrap="truncate-end">
+        当前文件夹及其所有子目录 / worktree 下所有会话的合计，不随下面的筛选变化；续聊/分支重复的历史只算一次。
+      </Text>
+      <Text size="caption" dimColor wrap="truncate-end">
+        按本地文件夹统计（不是云端工作区）：{ws.path ?? `~/.claude/projects/${ws.dir}/`}
+      </Text>
+      {ws.plan !== planKey ? (
+        <Text size="caption" color="warning">
+          价格表已换成 {planShort}，正在重新统计…
+        </Text>
+      ) : null}
+    </Box>
+  )
+
+  const wsAll = ui.wsAll === true
+  // The list is the whole folder, not just the hours the filter picked. A
+  // project's sessions usually sit on days the user is not filtering, and an
+  // empty list hides the very thing this tab is for. The selected band decides
+  // the reading above and which session sorts first; every session still shows
+  // what it cost in total.
+  const rows = ws.sessions
+    .map(s => ({ s, w: perSession.get(s.id) ?? { usd: 0, tokens: 0, msgs: 0 } }))
+    .sort((x, y) => y.w.usd - x.w.usd || y.s.usd - x.s.usd || y.s.last - x.s.last)
+  const shownRows = wsAll ? rows : rows.slice(0, 20)
+  const hidden = rows.length - shownRows.length
+
+  const rowNodes = shownRows.map(({ s, w }) => (
+    <Box key={`ws-${s.id}`} flexDirection="column" gap="xs" marginTop="lg">
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="md">
+        <Box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0}>
+          <Text weight="medium" wrap="truncate-end">
+            {s.title || '（无标题）'}
+          </Text>
+        </Box>
+        <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
+          <Text size="caption" weight="semibold" tabular>
+            {fmtMillion(s.tokens)} tokens
+          </Text>
+          <Text tabular>
+            {fmtMoney(s.usd)}
+          </Text>
+        </Box>
+      </Box>
+      <Text size="caption" dimColor wrap="truncate-end">
+        {dayClock(s.last, now)} · 共 {s.msgs} 条消息
+        {w.usd > 0 || w.msgs > 0 ? ` · 本时段 ${fmtMoney(w.usd)} / ${w.msgs} 条` : ' · 本时段无记录'}
+        {s.copy ? ' · 延续较早的会话，只计新增' : ''}
+      </Text>
+    </Box>
+  ))
+
+  return (
+    <Box flexDirection="column">
+      {tabs}
+      {head}
+      {filter}
+      {label('ws-list-label', '会话 · 每个会话用了多少', `${rows.length} 个会话 · 本时段命中 ${selSessions} 个`)}
+      {selSessions === 0 ? (
+        <Box marginTop="lg">
+          <Text size="caption" dimColor wrap="truncate-end">
+            本时段没有记录，下面仍列出当前目录及所有子目录里的全部会话和各自的总用量；点「本月」或换一天可看某段时间的用量。
+          </Text>
+        </Box>
+      ) : null}
+      {rowNodes}
+      {hidden > 0 ? (
+        <Box marginTop="lg">
+          <Text size="caption" dimColor>
+            另有 {hidden} 个会话未显示。
+          </Text>
+        </Box>
+      ) : null}
+      <Box flexDirection="row" gap="sm" marginTop="lg">
+        {rows.length > 20 ? (
+          <Button key="ws-all" plain dimColor label={wsAll ? '只看费用最高的 20 个' : `显示全部 ${rows.length} 个会话`} onPress={toggleAll} />
+        ) : null}
+        <Button key="ws-refresh" plain dimColor label="重新统计" onPress={scan} />
+      </Box>
+      <Box marginTop="lg">
+        <Text size="caption" dimColor wrap="truncate-end">
+          统计范围：当前本地文件夹 + 它下面的所有子目录 / git worktree 的会话转录（不是云端工作区）。尚未写入转录的实时请求不计入；续聊/分支只计新增部分。
+        </Text>
+      </Box>
+    </Box>
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
@@ -1172,7 +1742,7 @@ export const register: Register = on => {
       await $.command.register({
         name: 'token-meter',
         description: '查看每条消息用了多少用量（在对话旁打开面板）',
-        argumentHint: '[show | hide | notes-off | notes-on | demo]',
+        argumentHint: '[show | hide | notes-off | notes-on | demo | workspace-demo]',
       })
     } catch {
       // a second registration after a reload is refused; the first stands
@@ -1183,6 +1753,34 @@ export const register: Register = on => {
     })
     $.clock.after(100, () => {
       void refresh($)
+    })
+    // The workspace tab reads a snapshot, not the disk: a reload that lands on
+    // it needs one, and a project gains sessions while the pane sits open.
+    $.clock.after(3_000, () => {
+      void (async () => {
+        try {
+          const ui = await read($, UI)
+          if (ui.tab === 'workspace') await scanWorkspace($, isPlanKey(ui.plan) ? ui.plan : DEFAULT_PLAN)
+        } catch {
+          // the tab shows its own empty state
+        }
+      })()
+    })
+    $.clock.every(60_000, () => {
+      void (async () => {
+        try {
+          const ui = await read($, UI)
+          if (ui.tab !== 'workspace') return
+          const plan = isPlanKey(ui.plan) ? ui.plan : DEFAULT_PLAN
+          const ws = await read($, WORKSPACE)
+          if (ws?.dir === '__demo__') return
+          const at = await $.clock.now()
+          if (ws && ws.scope === 'tree' && ws.plan === plan && at - ws.builtAt < 55_000) return
+          await scanWorkspace($, plan)
+        } catch {
+          // keep the last snapshot
+        }
+      })()
     })
     // The weekly share: the other chats' ledgers may already be enough for an estimate.
     $.clock.after(1_500, () => {
@@ -1449,6 +2047,22 @@ export const register: Register = on => {
       await $.ui.open({ id: PANE, title: TITLE })
       return { text: turnOn ? '面板显示示例数据。再次输入 /token-meter demo 回到本对话。' : '面板已切回本对话的用量。' }
     }
+    if (arg === 'workspace-demo') {
+      const ui = await read($, UI)
+      const plan = isPlanKey(ui.plan) ? ui.plan : DEFAULT_PLAN
+      const current = await read($, WORKSPACE)
+      const showing = current?.dir !== '__demo__'
+      const at = await $.clock.now()
+      if (showing) {
+        await update($, WORKSPACE, () => demoWorkspace(at, plan))
+        await update($, UI, u => ({ ...u, tab: 'workspace' }))
+      } else {
+        await update($, WORKSPACE, () => null)
+        await update($, UI, u => ({ ...u, tab: 'session' }))
+      }
+      await $.ui.open({ id: PANE, title: TITLE })
+      return { text: showing ? '工作区显示示例数据。再次输入 /token-meter workspace-demo 关闭。' : '工作区示例已关闭。' }
+    }
     if (arg === 'notes-off' || arg === 'notes-on') {
       await update($, UI, u => ({ ...u, notesHidden: arg === 'notes-off' }))
       return { text: arg === 'notes-off' ? '回复下方的用量行已关闭。' : '回复下方的用量行已开启。' }
@@ -1505,9 +2119,52 @@ export const register: Register = on => {
     const cols = Math.max(24, e.props.bodyColumns)
     const W = Math.max(240, Math.min(560, cols * 8))
 
+    // Two views of the same project: this chat, and every chat the project
+    // folder holds. The choice lives in the UI atom, so it survives a reload.
+    const tab: 'session' | 'workspace' = ui.tab === 'workspace' ? 'workspace' : 'session'
+    const switchTab = (next: 'session' | 'workspace'): void => {
+      if (next === tab) return
+      void (async () => {
+        await update($, UI, u => ({ ...u, tab: next }))
+        // A press may start the scan; a draw may not, it has to stay a pure read.
+        if (next === 'workspace') {
+          const cached = await read($, WORKSPACE)
+          if (!cached || cached.scope !== 'tree' || cached.plan !== planKey) await scanWorkspace($, planKey)
+        }
+      })()
+    }
+    const tabs = (
+      <Box key="tabs" flexDirection="row" alignItems="center" gap="sm" marginBottom="sm">
+        <Button key="tab-session" plain dimColor={tab !== 'session'} label={tab === 'session' ? '[本会话]' : '本会话'} onPress={() => switchTab('session')} />
+        <Button key="tab-workspace" plain dimColor={tab !== 'workspace'} label={tab === 'workspace' ? '[工作区]' : '工作区'} onPress={() => switchTab('workspace')} />
+      </Box>
+    )
+
+    if (tab === 'workspace') {
+      const ws = await read($, WORKSPACE)
+      const short = PLANS.find(p => p.key === planKey)?.short ?? planKey
+      return WorkspacePane({
+        Box,
+        Text,
+        Button,
+        Svg,
+        W,
+        now,
+        planKey,
+        planShort: short,
+        ui,
+        ws,
+        tabs,
+        setTf: patch => void update($, UI, u => ({ ...u, tf: { ...(u.tf ?? defaultTf(now)), ...patch } })),
+        toggleAll: () => void update($, UI, u => ({ ...u, wsAll: !u.wsAll })),
+        scan: () => void scanWorkspace($, planKey),
+      })
+    }
+
     if (!view || !view.rows.length) {
       return (
         <Box flexDirection="column" gap="xs">
+          {tabs}
           <Text weight="semibold">每条消息的用量</Text>
           <Text dimColor>等待本会话的第一条消息。你发送的每条消息都会连同它的用量显示在这里。</Text>
         </Box>
@@ -1570,6 +2227,11 @@ export const register: Register = on => {
       await update($, UI, u => ({ ...u, plan: key, pricing: { plan: key, at: now } }))
       try {
         await reprice($)
+        // The workspace tab draws the same money: re-scan it in the background
+        // so a switch moves both tabs, not only the one on screen. Sample data
+        // is left alone until a real scan is asked for.
+        const ws = await read($, WORKSPACE)
+        if (ws && ws.dir !== '__demo__') void scanWorkspace($, key)
         $.ui.toast(`已按 ${short} 更新价格`, { timeoutMs: 4_000 })
       } finally {
         // Clearing the flag redraws the pane with the finished figures. If this
@@ -1640,7 +2302,7 @@ export const register: Register = on => {
           </Text>
         </Box>
         <Box flexDirection="row" alignItems="flex-end" gap="sm">
-          <Text size="title" weight="semibold" tabular>
+          <Text size="title" tabular>
             {approx}
             {fmtMoney(t.usd)}
           </Text>
@@ -1902,7 +2564,7 @@ export const register: Register = on => {
         {/* The readout: money and tokens both move with the day and hour picked. */}
         <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="sm">
           <Box flexDirection="row" alignItems="flex-end" gap="sm" flexShrink={1} minWidth={0}>
-            <Text key="tf-amt" size="title" weight="semibold" tabular>
+            <Text key="tf-amt" size="title" tabular>
               {fmtMoney(selUsd)}
             </Text>
             <Text weight="semibold" tabular>
@@ -2321,10 +2983,10 @@ export const register: Register = on => {
             <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
               {/* Millions, the unit the price cards are quoted in, so the two
                   figures on this line multiply out to a rate the reader knows. */}
-              <Text size="caption" dimColor tabular>
+              <Text size="caption" weight="semibold" tabular>
                 {fmtMillion(row.tokens)}
               </Text>
-              <Text weight="semibold" tabular>
+              <Text size="caption" tabular>
                 {row.estimated ? '≈' : ''}
                 {fmtMoney(row.total)}
               </Text>
@@ -2489,6 +3151,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
+        {tabs}
         {demo ? (
           <Box key="demo" flexDirection="row" gap="sm" marginBottom="sm">
             <Text size="caption" weight="medium" color="suggestion">

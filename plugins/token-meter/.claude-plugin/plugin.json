@@ -1,7 +1,7 @@
 {
   "name": "token-meter",
   "version": "0.6.0",
-  "description": "逐条统计 Claude Code 每条消息的用量：输入与输出各用了多少 token、折成 API 等价人民币，标出缓存过期造成的损失；可按日期与时段筛选，并显示每条消息实际使用的模型。",
+  "description": "逐条统计 Claude Code 每条消息的用量：输入与输出各用了多少 token、折成 API 等价人民币，标出缓存过期造成的损失；可按日期与时段筛选，按本会话或当前文件夹及其所有子目录 / git worktree（工作区，本地目录树）统计，并显示每条消息实际使用的模型。",
   "author": {
     "name": "Msxiaoxu"
   },

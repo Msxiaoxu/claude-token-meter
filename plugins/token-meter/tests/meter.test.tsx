@@ -937,8 +937,7 @@ test('本月 selects the whole current month as a range and pages back to it', a
   await ui.unmount()
 })
 
-test('a day range can cross a month boundary, and paging keeps the first day', async ($, on) => {
-  mock.clock(on, { now: NOW })
+test('a day range can cross a month boundary, and paging keeps the first day', async ($, on) => {  mock.clock(on, { now: NOW })
   engine(on, [WARM], [[]])
   chatAt(on, 'sess-own')
 
@@ -973,5 +972,75 @@ test('a day range can cross a month boundary, and paging keeps the first day', a
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: `${prevMonth.slice(5)}-15 – ${today.slice(5)} · ${span} 天 · 00:00 – 24:00` })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane offers a workspace tab, and switching back keeps the chat', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'tab-session' }))?.props.label).toBe('[本会话]')
+  expect((await ui.find({ key: 'tab-workspace' }))?.props.label).toBe('工作区')
+  await ui.press({ key: 'tab-workspace' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^当前目录/ })).toBeDefined()
+  await ui.press({ key: 'tab-session' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /hello/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the workspace tab totals the folder and lists each session by cost', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  // `/token-meter workspace-demo` fills the tab through the same command path
+  // the real UI uses: two sessions, the second a resumed copy whose repeated
+  // turn must not count twice.
+  await $.command.run({ command: 'token-meter', args: 'workspace-demo' } as never)
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^当前目录及所有子目录 · 示例项目$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^2 个会话 · 3 条消息 · 1\.00M tokens$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /示例会话：改首页文案/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /示例会话：续聊分支/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /0\.80M tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /0\.20M tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /延续较早的会话/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the workspace list still shows every session when the filter hits no day', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+  await $.command.run({ command: 'token-meter', args: 'workspace-demo' } as never)
+
+  // The sample sessions all sit on "today". Pick yesterday: the reading goes
+  // to zero, but the per-session list must stay, with each session's own total.
+  const other = dayKeyOf(NOW - 86_400_000)
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: `ws-day-${other}` })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /本时段没有记录/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /本时段命中 0 个/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /示例会话：改首页文案/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /示例会话：续聊分支/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /0\.80M tokens/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /本时段无记录/ })).toBeDefined()
   await ui.unmount()
 })

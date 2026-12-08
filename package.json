@@ -15,6 +15,6 @@
   "scripts": {
     "report": "node plugins/token-meter/cli/usage-report.ts",
     "stats": "node scripts/history-stats.ts",
-    "test": "node --test test/core.test.ts"
+    "test": "node --test test/core.test.ts test/workspace.test.ts"
   }
 }

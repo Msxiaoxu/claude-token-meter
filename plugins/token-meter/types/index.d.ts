@@ -251,6 +251,55 @@ export type MeasureState = {
 
 export type TranscriptRef = { path: string; sessionId: string }
 
+/** One hour of a workspace's spend: the calendar and hour filter read these. */
+export type WorkspaceBucket = {
+  /** Local `YYYY-MM-DDTHH`: the day the calendar groups by, and the hour the band picks. */
+  k: string
+  usd: number
+  /** The input side: context read plus the new prompt. */
+  you: number
+  /** The output side: the answer, thinking and tool calls. */
+  claude: number
+  tokens: number
+  /** Messages (exchanges) that started in this hour. */
+  msgs: number
+}
+
+/** One session inside a workspace, with its own spend by hour. */
+export type WorkspaceSession = {
+  id: string
+  title: string
+  /** When it was last active, ms since the epoch. */
+  last: number
+  /** Messages whose requests no earlier session file already holds. */
+  msgs: number
+  usd: number
+  tokens: number
+  /** A resumed or forked copy: its history repeats an earlier file's, so only its own part counts. */
+  copy?: boolean
+  buckets: WorkspaceBucket[]
+}
+
+/**
+ * Every session a project directory (a workspace) holds, folded into one
+ * profile: totals, per-session spend, and the hours the calendar filters.
+ * Built by scripts/workspace.ts, which alone may touch the filesystem.
+ */
+export type WorkspaceView = {
+  /** The root project folder's slug, as Claude Code names it. */
+  dir: string
+  /** The root folder and all of its subdirectories / git worktrees are included. */
+  scope: 'tree'
+  /** A readable name for the folder, when the pane could work one out. */
+  label?: string
+  /** The real local folder path, when Claude knows where this chat runs. */
+  path?: string
+  plan: 'deepseek-flash' | 'deepseek-pro' | 'claude'
+  builtAt: number
+  sessions: WorkspaceSession[]
+  totals: { usd: number; you: number; claude: number; tokens: number; messages: number; sessions: number }
+}
+
 export type MeterUi = {
   /** Messages whose request list is open, by row id. */
   expanded: string[]
@@ -289,6 +338,10 @@ export type MeterUi = {
   pricing?: { plan: 'deepseek-flash' | 'deepseek-pro' | 'claude'; at: number }
   /** Messages whose full prompt text is open, by row id. */
   fullMsgs?: string[]
+  /** Which view the pane shows: this chat, or every session in its project directory. */
+  tab?: 'session' | 'workspace'
+  /** List every session of the workspace, not just the newest twenty. */
+  wsAll?: boolean
 }
 
 declare module 'claude-code' {
@@ -302,6 +355,7 @@ declare module 'claude-code' {
       ui: Shaped<MeterUi>
       tick: number
       weekly: Shaped<WeeklyState | null>
+      workspace: Shaped<WorkspaceView | null>
     }
   }
 }
