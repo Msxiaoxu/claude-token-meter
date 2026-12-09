@@ -8,11 +8,12 @@ import { htmlReport } from '../plugins/token-meter/cli/html-report.ts'
 import { beijingDate, deepseekRates, holidayDataCovers, HOLIDAY_LAST_YEAR, isPeak, nextSwitch, normalizeModel, priceFor } from '../plugins/token-meter/lib/pricing.ts'
 import { chartSlots, miniChartSvg } from '../plugins/token-meter/lib/chart.ts'
 import { isCnHoliday } from '../plugins/token-meter/lib/holidays.ts'
-import { setActivePlan } from '../plugins/token-meter/lib/plan.ts'
+import { DEFAULT_PLAN, defaultPlanOf, isPlanKey, PLANS, plansOf, pricerOf, setActivePlan, vendorOf, VENDORS } from '../plugins/token-meter/lib/plan.ts'
 import { parseTranscript } from '../plugins/token-meter/lib/transcript.ts'
 import type { Req } from '../plugins/token-meter/lib/usage.ts'
 import {
   analyzeSession,
+  costOf,
   estimateNext,
   fmtDuration,
   fmtMillion,
@@ -1275,5 +1276,65 @@ describe('audit regressions', () => {
       assert.equal(typeof isPeak(t), 'boolean')
       assert.equal(typeof holidayDataCovers(t), 'boolean')
     }
+  })
+})
+
+// ---------------------------------------------------------------- vendor catalog
+
+describe('vendor and model catalog', () => {
+  test('six vendors, every plan key valid and backed by a usable pricer', () => {
+    assert.equal(VENDORS.length, 6)
+    assert.equal(DEFAULT_PLAN, 'deepseek-flash')
+    assert.ok(PLANS.length >= 30)
+    for (const v of VENDORS) {
+      const ps = plansOf(v.key)
+      assert.ok(ps.length >= 2, `${v.key} should list several models`)
+      for (const p of ps) {
+        assert.equal(isPlanKey(p.key), true, p.key)
+        assert.equal(vendorOf(p.key), v.key, p.key)
+        const rates = pricerOf(p.key)('claude-opus-5-5', { at: T0 })
+        assert.ok(rates.input > 0 && rates.output > 0, p.key)
+        assert.ok(rates.cacheRead >= 0 && rates.cacheWrite5m > 0, p.key)
+        assert.equal(rates.known, true, p.key)
+      }
+    }
+    assert.equal(defaultPlanOf('openai'), 'openai-gpt-6-1-sol')
+    assert.equal(defaultPlanOf('glm'), 'glm-5-3')
+    assert.equal(isPlanKey('glm-5-3'), true)
+    assert.equal(pricerOf('glm-5-3')('anything', { at: T0 }).label, 'GLM-5.3')
+    assert.equal(isPlanKey('openai-gpt-999'), false)
+    assert.equal(isPlanKey('glm-999'), false)
+    assert.equal(isPlanKey(undefined), false)
+  })
+
+  test('a fixed card ignores the model that actually ran', () => {
+    const p = pricerOf('kimi-k3-1-pro')
+    assert.deepEqual(p('claude-opus-5-5', { at: T0 }), p('gpt-6-astra', { at: T0 }))
+    assert.equal(p('anything', { at: T0 }).label, 'Kimi K3.1 Pro')
+  })
+
+  test('a pinned Claude model uses the Claude table, not the fallback', () => {
+    const r = pricerOf('claude-opus-5-5')('gpt-5.2', { at: T0 })
+    assert.equal(r.known, true)
+    assert.equal(r.label, 'Opus 5.5')
+    assert.equal(r.input, 4)
+    assert.equal(r.output, 20)
+  })
+
+  test('the same tokens cost differently from one vendor to another', () => {
+    const t = { ...ZERO_TOKENS, input: 1_000_000, output: 1_000_000 }
+    const cheap = costOf(t, pricerOf('minimax-m3-1-flash')('x'))
+    const dear = costOf(t, pricerOf('openai-gpt-5-5-pro')('x'))
+    assert.ok(dear > cheap * 10, `${dear} should exceed ${cheap} tenfold`)
+  })
+
+  test('a transcript model from another vendor is priced by its own card', () => {
+    assert.equal(priceFor('gpt-6.1-sol').label, 'GPT-6.1 Sol')
+    assert.equal(priceFor('gpt-6.1-sol').known, true)
+    assert.equal(priceFor('kimi-k3.1-pro').label, 'Kimi K3.1 Pro')
+    assert.equal(priceFor('minimax-m4').label, 'MiniMax M4')
+    assert.equal(priceFor('glm-5.3').label, 'GLM-5.3')
+    assert.equal(priceFor('glm-5.3').known, true)
+    assert.equal(priceFor('glm-5.3-flash').label, 'GLM-5.3 Flash')
   })
 })

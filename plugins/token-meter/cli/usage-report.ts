@@ -23,7 +23,7 @@ import {
   requestCost,
 } from '../lib/usage.ts'
 import { modelLabel, PRICES_AS_OF } from '../lib/pricing.ts'
-import { DEFAULT_PLAN, isPlanKey, PLANS, priceActive, setActivePlan } from '../lib/plan.ts'
+import { DEFAULT_PLAN, isPlanKey, PLANS, plansOf, priceActive, setActivePlan, VENDORS } from '../lib/plan.ts'
 import type { SessionFile } from './sessions.ts'
 import { listSessions, loadSession, projectName, projectSlug, projectsRoot } from './sessions.ts'
 import { htmlReport } from './html-report.ts'
@@ -39,11 +39,12 @@ type Options = {
   project?: string
   color: boolean
   plan?: string
+  planList: boolean
   help: boolean
 }
 
 function parseArgs(argv: string[]): Options {
-  const o: Options = { all: false, json: false, help: false, color: !!process.stdout.isTTY && !process.env.NO_COLOR }
+  const o: Options = { all: false, json: false, help: false, planList: false, color: !!process.stdout.isTTY && !process.env.NO_COLOR }
   /** The value after a flag, when there is one that is not itself a flag. */
   const valueAfter = (i: number): string | undefined => {
     const v = argv[i + 1]
@@ -74,6 +75,7 @@ function parseArgs(argv: string[]): Options {
     else if (a === '--project') o.project = need(a, valueAfter(i++))
     else if (a === '--no-color') o.color = false
     else if (a === '--plan') o.plan = need(a, valueAfter(i++))
+    else if (a === '--plan-list') o.planList = true
     else if (a === '--latest') o.target = undefined
     else if (!a.startsWith('-')) o.target = a
     else {
@@ -97,9 +99,10 @@ const HELP = `每条消息的用量，来自磁盘上的 Claude Code 会话转�
   --html <文件>      另外写出该会话的 HTML 报告
   --json             以 JSON 输出分析结果
   --no-color
-  --plan <表>        deepseek-flash（默认）| deepseek-pro | claude：
-                     按哪套价目把 token 折算成人民币。对应面板上的
-                     供应商（DeepSeek / Claude）与模型（Flash / Pro）
+  --plan <价目表 id> 按哪套价目把 token 折算成人民币，默认 deepseek-flash。
+                     面板上「供应商 / 模型」的每一项都是一个 id，例如
+                     openai-gpt-6-1-sol、kimi-k3-1-pro、minimax-m4、glm-5-3
+  --plan-list        列出全部 ${PLANS.length} 个价目表 id
 
 各列的含义：
   你       你的消息之后第一次请求的输入部分：读取到此为止的对话加上你的
@@ -556,6 +559,13 @@ function main(): void {
   setActivePlan(isPlanKey(o.plan) ? o.plan : DEFAULT_PLAN)
   if (o.help) {
     console.log(HELP)
+    return
+  }
+  if (o.planList) {
+    for (const v of VENDORS) {
+      console.log(`${v.name} (${v.short}):`)
+      for (const p of plansOf(v.key)) console.log(`  ${p.key.padEnd(30)} ${p.name} — ${p.note}`)
+    }
     return
   }
   const root = projectsRoot()

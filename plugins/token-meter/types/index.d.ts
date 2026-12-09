@@ -1,6 +1,14 @@
 // The usage meter's state contract: every value the mod keeps in $.state.
 // Self-contained on purpose (a contract holds no import or reference).
 
+/**
+ * The id of a price table. Mirrors PlanKey in lib/plan.ts without importing
+ * it: a saved id is always validated by isPlanKey() before it is used.
+ */
+export type PricePlanKey =
+  | 'deepseek-flash' | 'deepseek-pro' | 'claude'
+  | `claude-${string}` | `openai-${string}` | `kimi-${string}` | `minimax-${string}` | `glm-${string}`
+
 /** One request as the pane lists it under an expanded message. */
 export type MeterReq = {
   at: number
@@ -142,7 +150,7 @@ export type MeterView = {
    * with the selected plan: a mismatch means the transcript must be read again
    * (reprice), so switching models really moves every figure, old messages too.
    */
-  plan?: 'deepseek-flash' | 'deepseek-pro' | 'claude'
+  plan?: PricePlanKey
 }
 
 /** The weekly-share calibration as last worked out from every chat's ledger (lib/weekly.ts). */
@@ -294,7 +302,7 @@ export type WorkspaceView = {
   label?: string
   /** The real local folder path, when Claude knows where this chat runs. */
   path?: string
-  plan: 'deepseek-flash' | 'deepseek-pro' | 'claude'
+  plan: PricePlanKey
   builtAt: number
   sessions: WorkspaceSession[]
   totals: { usd: number; you: number; claude: number; tokens: number; messages: number; sessions: number }
@@ -308,10 +316,11 @@ export type MeterUi = {
   notesHidden: boolean
   /**
    * Which price table the pane converts tokens with: DeepSeek's (flash or pro,
-   * with its peak/off-peak and cache-hit/miss cards) or Claude's own list
-   * prices for the model that ran. Absent means the DeepSeek default.
+   * with its peak/off-peak and cache-hit/miss cards), Claude's own list
+   * prices for the model that ran, or a fixed card from another vendor.
+   * Absent means the DeepSeek default.
    */
-  plan?: 'deepseek-flash' | 'deepseek-pro' | 'claude'
+  plan?: PricePlanKey
   /** The message just jumped to from the chart, by row id: its column and row stay lit for a few seconds. */
   flash?: string
   /** The pane shows sample data (lib/demo.ts) instead of this chat's: `/token-meter demo` turns it on and off. */
@@ -335,7 +344,7 @@ export type MeterUi = {
   /** Which days of messages to list. 'picked' follows the day (or range) selected in the calendar above. */
   msgTime?: 'today' | 'yesterday' | 'week' | 'all' | 'picked'
   /** A model switch is being repriced in the background: the pane switches the bracket at once and says so. */
-  pricing?: { plan: 'deepseek-flash' | 'deepseek-pro' | 'claude'; at: number }
+  pricing?: { plan: PricePlanKey; at: number }
   /** Messages whose full prompt text is open, by row id. */
   fullMsgs?: string[]
   /** Which view the pane shows: this chat, or every session in its project directory. */

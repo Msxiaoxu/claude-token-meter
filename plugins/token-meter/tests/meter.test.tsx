@@ -727,9 +727,9 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ key: 'vendor-claude' }))?.props.label).toBe('[Claude]')
-  expect((await ui.find({ key: 'claude' }))?.props.label).toBe('[原价]')
-  expect(await ui.find({ type: 'Text', text: /^API 等价 · 原价$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /^按实际运行的模型$/ })).toBeDefined()
+  expect((await ui.find({ key: 'claude' }))?.props.label).toBe('[实际模型]')
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · 实际模型$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^按实际运行的模型 · Anthropic 标价$/ })).toBeDefined()
 
   // Vendors are remembered across a remount, and going back restores DeepSeek.
   await ui.press({ key: 'vendor-deepseek' })
@@ -1094,5 +1094,63 @@ test('the workspace session list has its own time filter, and the calendar alone
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
+  await ui.unmount()
+})
+
+test('all six vendors are reachable, each with its own model list and price note', async ($, on) => {
+  mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  chatAt(on, 'sess-own')
+  await $.turn.start({ text: 'hello', turnId: 't1' })
+  await runStep($ as never, 't1', 0)
+  await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const v of ['deepseek', 'openai', 'claude', 'kimi', 'minimax', 'glm']) {
+    expect(await ui.find({ key: `vendor-${v}` })).toBeDefined()
+  }
+  // A narrow Pane lays the buttons out in explicit rows; their keys survive it.
+  expect(await ui.find({ key: 'vendor-row-0' })).toBeDefined()
+
+  // ChatGPT: its models show up and the headline names the one landed on.
+  await ui.press({ key: 'vendor-openai' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'vendor-openai' }))?.props.label).toBe('[ChatGPT]')
+  expect(await ui.find({ key: 'openai-gpt-6-1-sol' })).toBeDefined()
+  expect(await ui.find({ key: 'openai-gpt-5-5-pro' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^API 等价 · 6\.1 Sol$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^\$1 \/ \$5 每百万 tokens$/ })).toBeDefined()
+
+  // Kimi and MiniMax quote in yuan; the note names the selected card.
+  await ui.press({ key: 'vendor-kimi' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'vendor-kimi' }))?.props.label).toBe('[Kimi]')
+  expect(await ui.find({ key: 'kimi-k3-1-pro' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /¥13 \/ ¥68/ })).toBeDefined()
+
+  await ui.press({ key: 'vendor-minimax' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'vendor-minimax' }))?.props.label).toBe('[MiniMax]')
+  expect(await ui.find({ key: 'minimax-m4' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /¥5 \/ ¥20/ })).toBeDefined()
+
+  // GLM (Zhipu) quotes in yuan too; its cache-hit price is on the same note.
+  await ui.press({ key: 'vendor-glm' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ key: 'vendor-glm' }))?.props.label).toBe('[GLM]')
+  expect(await ui.find({ key: 'glm-5-3' })).toBeDefined()
+  expect(await ui.find({ key: 'glm-5-3-flash' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /¥8 \/ ¥28/ })).toBeDefined()
+
+  // Claude now has pinned models as well as "whatever actually ran".
+  await ui.press({ key: 'vendor-claude' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ key: 'claude-opus-5-5' })).toBeDefined()
+  expect(await ui.find({ key: 'claude-haiku-5-5' })).toBeDefined()
   await ui.unmount()
 })

@@ -3,10 +3,11 @@
 Claude Code 自带的 `/usage` 只告诉你「这个会话一共用了多少」。这个插件把它拆开来看：
 **一条消息一行**，让你看清到底是哪条消息把用量吃掉的、为什么。
 
-说人话，它主要回答三个问题：
+说人话，它主要回答这几个问题：
 
 - **这条消息花了多少？** 把「输入」（你发的话，外加读取整段对话）和「输出」（Claude 的回答、思考、工具调用、子代理）分开算，折成 **API 等价人民币**。
 - **回来接着聊为什么会突然变贵？** 提示缓存过期后，第一条消息可能比一小时前贵 **20～80 倍**。插件会标出来，还会提前告诉你下一条大概要花多少。
+- **换成别家模型要花多少？** 供应商和模型可以在 **DeepSeek、ChatGPT、Claude、Kimi、MiniMax、GLM** 之间随时切换，金额立刻按新价目表重算；**token 数不受影响**——它才是这个插件真正统计的东西。
 - **我只想看某一天、某个时段？** 点月历上的某一天，或框一段日期，再挑当天哪几个小时，金额和 token 数会跟着变；下面的消息列表也能按同一天筛。
 - **这个目录一共用了多少？** 切到「工作区」，把当前文件夹及其所有子目录 / git worktree 下的会话合起来统计；同样支持日历和时段筛选，下面按每个会话列出各自的 tokens 与费用。
 
@@ -16,7 +17,7 @@ Claude Code 自带的 `/usage` 只告诉你「这个会话一共用了多少」�
 
 ## 先看一眼长什么样
 
-面板在聊天旁边打开，上下两屏。上半屏选模型、看合计、按时间筛选、看缓存：
+面板在聊天旁边打开，上下两屏。上半屏选供应商和模型、看合计、按时间筛选、看缓存：
 
 <p align="center"><img src="docs/images/pane-overview.png" width="420" alt="面板上半屏：供应商与模型、本对话合计与输入/输出拆分条、按时间筛选的月历与当天时段、缓存倒计时、每条消息费用图"></p>
 <p align="center"><sub>上半屏：模型切换 · 本对话合计 · 按时间筛选 · 缓存状态</sub></p>
@@ -80,11 +81,27 @@ claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 
 先看「本会话」页，从上往下，对照上面的截图：
 
-### 供应商 / 模型（最上面两行）
+### 供应商 / 模型（最上面几行）
 
-先选 **DeepSeek** 还是 **Claude**，再选这一家的档位。DeepSeek 有 `Flash`（V4.1）和 `Pro`（V4），默认 Flash；Claude 只有一档「原价」，跟着对话实际跑的模型走。
+这里换的是**换算钱用的尺子，不是统计范围**：token 数、消息数、会话数永远不变，变的只有「这些 token 按哪家价目表值多少钱」。
 
-右边的小字是当前的**忙闲时**和切换倒计时。DeepSeek 忙时单价翻倍，周末和法定节假日全天闲时。切换模型会立刻弹提示「正在重新计算价格…」，然后重算整段历史，不只是新消息。
+先选供应商，再选这一家的模型，一共 6 家：
+
+| 供应商 | 可选模型 | 报价 |
+| --- | --- | --- |
+| **DeepSeek** | V4.1 Flash、V4 Pro | 人民币，分忙时 / 闲时 |
+| **ChatGPT**（OpenAI） | GPT-6 Astra、6.1 Sol、6.1 Terra、6 Luna、GPT-5.6 Sol、5.5、5.5 Pro、5.2 | 美元 |
+| **Claude**（Anthropic） | 实际模型、Opus 5.5、Sonnet 5.5、Haiku 5.5、Fable 5.2、Mythos 5.2 | 美元 |
+| **Kimi**（Moonshot） | K3.1 Pro、K3、K3.1 Pro 高速、K2.7 Code、K2.6 | 人民币 |
+| **MiniMax** | M4、M3.1 Flash、M3、M2 | 人民币 |
+| **GLM**（智谱） | GLM-5.3、5.2、5.1、5 Turbo、5、5.3 Flash、4.7 | 人民币，含缓存命中价 |
+
+- 除「实际模型」外，其余都是**固定价目表**：不管这段对话当时跑的是什么模型，都按你选的那张卡算，回答的是「同样的 token 如果跑在 X 上要花多少钱」。
+- **DeepSeek** 忙时单价翻倍，周末和法定节假日全天闲时；面板会显示当前忙闲时和切换倒计时。
+- **Claude · 实际模型**跟着对话真正运行的模型走，用 Anthropic 官方标价。
+- 面板窄的时候，供应商和模型按钮会自动分成几行，不会挤到屏幕外。
+- 切换模型会立刻弹提示「正在重新计算价格…」，然后重算整段历史，不只是新消息。
+- 价目表取自各家 2026-12-09 的公开定价页；美元按固定汇率折成人民币显示。插件不联网，价格变了改 `lib/pricing.ts` 里对应数字即可。
 
 ### 本对话
 
@@ -168,12 +185,12 @@ Claude 会把最近用过的对话存在**提示缓存**里，重读很便宜（
 ## 这些数字怎么来的
 
 - **输入 / 输出**：输入是 Claude 动手之前，读取对话加上你的新文本；输出是 Claude 为回答所做的一切——思考、写作、每一次工具往返、子代理和顾问。
-- **人民币**：把 API 报告的 token 数按所选价目表算出来的等价费用。DeepSeek 用官方人民币报价，原样录入、不经汇率；忙时翻倍。选 Claude 时用 Anthropic 官方美元标价，按 `lib/money.ts` 里的汇率一次折成人民币（默认 1 美元 = 6.71 元）。带 ≈ 的数字含估算的输出。
+- **人民币**：把 API 报告的 token 数按所选价目表算出来的等价费用。DeepSeek、Kimi、MiniMax、GLM 用官方人民币报价，原样录入、不经汇率；DeepSeek 忙时翻倍。OpenAI、Claude 用官方美元标价，按 `lib/money.ts` 里的汇率一次折成人民币（默认 1 美元 = 6.71 元）。带 ≈ 的数字含估算的输出。
 - **tokens**：以百万（M）为单位，`1.92M` 就是 192 万 tokens。
 - **每周占比**：早期显示 Claude Code 自己的每周限额读数变化（账户级、比较粗）；攒够校准点后变成估算（≈），用你自己的每周读数算出「1% 限额 ≈ 多少人民币」。多个对话同时运行会合并计算，不会算歪；浏览器 claude.ai、手机、另一台电脑上的使用看不到，会让估算偏高。这些共享数据只留在本机插件存储里，不离开这台电脑。
 - **缓存状态**：`热` = 从缓存读取；`▲ 冷` = 缓存没提供（闲置太久、换模型、对话前部有改动）；`部分` = 只重写了一部分；`重置` = 压缩或回退后有意识重建；`首条` = 会话第一条。
 
-价格表是 **2026 年 12 月**的标价（[lib/pricing.ts](plugins/token-meter/lib/pricing.ts)），DeepSeek 部分取自[官方价格页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)。忙闲时的法定节假日来自 [holiday-cn](https://github.com/NateScarlet/holiday-cn)（MIT、免密钥、按国务院公告转录），已收录 2024–2027；新年度公布后运行 `node plugins/token-meter/scripts/fetch-holidays.mjs` 即可刷新。价格表里没有的模型按 Opus 5.5 计价并显示注明。
+价格表是 **2026 年 12 月 9 日**各家公开的标价（[lib/pricing.ts](plugins/token-meter/lib/pricing.ts)）：DeepSeek 取自[官方价格页](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/)，OpenAI 取自 [API 定价页](https://developers.openai.com/zh-Hans/api/docs/pricing)，Kimi 取自 [Moonshot 定价说明](https://platform.moonshot.cn/docs/pricing/chat-k27-code)，MiniMax 取自[定价概览](https://platform.minimax.cn/docs/pricing/overview)，GLM 取自[智谱开放平台定价页](https://open.bigmodel.cn/pricing)（有长提示档位的按 ≤32K 一档录入），Claude 取自 [Anthropic 定价页](https://platform.claude.com/docs/en/about-claude/pricing)。忙闲时的法定节假日来自 [holiday-cn](https://github.com/NateScarlet/holiday-cn)（MIT、免密钥、按国务院公告转录），已收录 2024–2027；新年度公布后运行 `node plugins/token-meter/scripts/fetch-holidays.mjs` 即可刷新。价格表里没有的模型按 Opus 5.5 计价并显示注明；如果转录里出现别家模型的 id，会按那家自己的价目表算。
 
 ---
 
@@ -188,7 +205,7 @@ npm run report -- <会话 id> --html report.html  # 生成带图表的 HTML 页�
 npm run stats                                   # 汇总全部历史
 ```
 
-`--plan deepseek-pro`（或 `claude`、`deepseek-flash`）换价目表，默认 DeepSeek Flash；`--json` 输出结构化数据；`--help` 列出全部选项。`npm run stats` 会告诉你过期缓存一共损失了多少、分布在哪，恢复和分支的会话只算一次。报告**只读** `~/.claude/projects` 里的转录，不做任何修改。
+`--plan <价目表 id>` 换价目表（如 `openai-gpt-6-1-sol`、`kimi-k3-1-pro`、`minimax-m4`、`glm-5-3`、`claude-opus-5-5`），默认 `deepseek-flash`；`--plan-list` 列出全部 32 个 id；`--json` 输出结构化数据；`--help` 列出全部选项。`npm run stats` 会告诉你过期缓存一共损失了多少、分布在哪，恢复和分支的会话只算一次。报告**只读** `~/.claude/projects` 里的转录，不做任何修改。
 
 上面第三张图就是 `npm run report -- --html` 的真实输出。
 

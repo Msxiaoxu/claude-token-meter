@@ -2273,10 +2273,11 @@ export const register: Register = on => {
 
     // ------------------------------------------------ which prices
     // Two steps, the way a price is actually looked up: pick the vendor, then
-    // pick that vendor's model. DeepSeek has two cards (V4.1 Flash, V4 Pro),
-    // each with its own peak/off-peak and cache-hit/miss split; Anthropic has
-    // one, its list prices for whatever model the chat ran. The state lives in
-    // the UI atom so a choice survives a reload.
+    // pick that vendor's model. DeepSeek keeps its peak/off-peak and
+    // cache-hit/miss split; Anthropic has "whatever model actually ran" plus
+    // pinned cards for its main models; OpenAI / Kimi / MiniMax / GLM are fixed
+    // cards that ignore the model that ran. The state lives in the UI atom so a
+    // choice survives a reload.
     const planShort = PLANS.find(p => p.key === planKey)?.short ?? planKey
     const vendor = vendorOf(planKey)
     const models = plansOf(vendor)
@@ -2305,45 +2306,65 @@ export const register: Register = on => {
         await update($, UI, u => ({ ...u, pricing: null }))
       }
     }
-    // Picking a vendor lands on its first model, which is the cheap one.
+    // Picking a vendor lands on the first model in that vendor's catalog.
     const chooseVendor = (v: Vendor) => {
       if (v === vendor) return
       void choosePlan(defaultPlanOf(v))
     }
+
+    // The Pane has no flex-wrap: six vendors and up to eight models must be
+    // laid out in explicit rows, or they run off the right edge of a narrow
+    // desktop. A narrower pane gets fewer buttons per row.
+    const perRow = W < 340 ? 2 : W < 460 ? 3 : 4
+    const vendorRowCount = Math.ceil(VENDORS.length / perRow)
+    const modelRowCount = Math.ceil(models.length / perRow)
+    const noteWarn = vendor === 'deepseek' && peakNow
+    const priceNote = planKey === 'claude'
+      ? '按实际运行的模型 · Anthropic 标价'
+      : vendor === 'deepseek'
+        ? noteWarn
+          ? `● 忙时 ×2 · ${fmtDuration(sw.at - now)}后转闲时`
+          : `○ 闲时 · ${fmtDuration(sw.at - now)}后转忙时`
+        : PLANS.find(p => p.key === planKey)?.note ?? '按所选模型的公开价目表'
     const priceBar = (
-      <Box key="price" flexDirection="column" marginBottom="sm">
-        <Box flexDirection="row" gap="xs" alignItems="center">
-          <Box minWidth={6} flexShrink={0}>
-            <Text size="caption" dimColor>
-              供应商
-            </Text>
-          </Box>
-          {VENDORS.map(v => (
-            <Button key={`vendor-${v.key}`} plain dimColor={v.key !== vendor} label={v.key === vendor ? `[${v.short}]` : v.short} onPress={() => chooseVendor(v.key)} />
-          ))}
-        </Box>
-        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-          <Box flexDirection="row" gap="xs" alignItems="center" flexShrink={1} minWidth={0}>
+      <Box key="price" flexDirection="column" gap="xs" marginBottom="sm">
+        {Array.from({ length: vendorRowCount }, (_, i) => (
+          <Box key={`vendor-row-${i}`} flexDirection="row" gap="xs" alignItems="center">
             <Box minWidth={6} flexShrink={0}>
               <Text size="caption" dimColor>
-                模型
+                {i === 0 ? '供应商' : ''}
               </Text>
             </Box>
-            {models.map(p => (
+            {VENDORS.slice(i * perRow, (i + 1) * perRow).map(v => (
+              <Button key={`vendor-${v.key}`} plain dimColor={v.key !== vendor} label={v.key === vendor ? `[${v.short}]` : v.short} onPress={() => chooseVendor(v.key)} />
+            ))}
+          </Box>
+        ))}
+        {Array.from({ length: modelRowCount }, (_, i) => (
+          <Box key={`model-row-${i}`} flexDirection="row" gap="xs" alignItems="center">
+            <Box minWidth={6} flexShrink={0}>
+              <Text size="caption" dimColor>
+                {i === 0 ? '模型' : ''}
+              </Text>
+            </Box>
+            {models.slice(i * perRow, (i + 1) * perRow).map(p => (
               <Button key={p.key} plain dimColor={p.key !== planKey} label={p.key === planKey ? `[${p.short}]` : p.short} onPress={() => void choosePlan(p.key)} />
             ))}
           </Box>
-          {vendor === 'claude' ? (
+        ))}
+        <Box flexDirection="row" gap="xs" alignItems="center">
+          <Box minWidth={6} flexShrink={0}>
             <Text size="caption" dimColor>
-              按实际运行的模型
+              价格
             </Text>
-          ) : peakNow ? (
-            <Text size="caption" color="warning">
-              ● 忙时 ×2 · {fmtDuration(sw.at - now)}后转闲时
+          </Box>
+          {noteWarn ? (
+            <Text size="caption" color="warning" wrap="truncate-end">
+              {priceNote}
             </Text>
           ) : (
-            <Text size="caption" dimColor>
-              ○ 闲时 · {fmtDuration(sw.at - now)}后转忙时
+            <Text size="caption" dimColor wrap="truncate-end">
+              {priceNote}
             </Text>
           )}
         </Box>

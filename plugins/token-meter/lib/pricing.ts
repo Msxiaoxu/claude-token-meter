@@ -76,6 +76,121 @@ const TABLE: Entry[] = [
 
 const BY_ID = new Map(TABLE.map(e => [e.id, e]))
 
+// ---------------------------------------------- other vendors (fixed cards)
+//
+// The pane can also price a chat *as if* it had run on another vendor's model.
+// Unlike `priceFor` these cards ignore the model that actually ran: every
+// request in the transcript is poured into one fixed rate. That is the whole
+// point of the vendor/model switch — "what would this conversation have cost
+// on X?" — and it is why token counts never change when the plan changes.
+//
+// Figures are USD per million tokens internally. Kimi, MiniMax and GLM publish
+// in yuan, so their numbers go through fromCny() just like DeepSeek's, and the
+// pane converts the result back with the same pinned rate.
+//
+// Sources, fetched 2026-12-09:
+//   OpenAI  https://developers.openai.com/zh-Hans/api/docs/pricing — the
+//           "latest pricing" table. Its 30-minute / 12-hour cache writes map
+//           to the meter's 5m / 1h write slots. Third-party aggregators still
+//           show the pre-cut list prices (roughly double these).
+//   Kimi    https://platform.moonshot.cn/docs/pricing/chat-k27-code — K3 and
+//           K2 tables, in yuan. K2 is retired at the end of 2026-12.
+//   MiniMax https://platform.minimax.cn/docs/pricing/overview — M4, M3.1-Flash
+//           and the historical M3 / M2 cards, in yuan. M3 quotes its permanent
+//           half-price tier for prompts of at most 512k input tokens.
+//   GLM     https://open.bigmodel.cn/pricing plus the published MaaS reseller
+//           card (doc.yunxin.163.com/maas-api/concept/DU1Nzk4Nzk) — GLM-5.3,
+//           5.2, 5.1, 5 Turbo, 5, 5.3 Flash and 4.7, in yuan. Models with a
+//           long-prompt tier use the <=32K bracket here; context-cache storage
+//           is free, hits are the listed read price, and a write is input.
+//
+// Where a vendor lists no cache-write price, a write is simply input that
+// missed, as DeepSeek bills it: no surcharge.
+
+export type VendorCard = { rates: Rates; label: string }
+
+function fixed(input: number, output: number, read: number, w5 = input, w1 = input): Rates {
+  return { input, output, cacheRead: round(read), cacheWrite5m: round(w5), cacheWrite1h: round(w1) }
+}
+
+const cny = fromCny
+
+/** Fixed rate cards, keyed by the plan id used in lib/plan.ts. */
+export const VENDOR_CARDS: Record<string, VendorCard> = {
+  // OpenAI / ChatGPT. USD per million tokens.
+  'openai-gpt-6-astra': { label: 'GPT-6 Astra', rates: fixed(5, 25, 0.5, 6.25, 12.5) },
+  'openai-gpt-6-1-sol': { label: 'GPT-6.1 Sol', rates: fixed(1, 5, 0.05, 1.25, 2.5) },
+  'openai-gpt-6-1-terra': { label: 'GPT-6.1 Terra', rates: fixed(0.5, 2.5, 0.025, 0.625, 1.25) },
+  'openai-gpt-6-luna': { label: 'GPT-6 Luna', rates: fixed(0.05, 0.25, 0.005, 0.0625, 0.125) },
+  'openai-gpt-5-6-sol': { label: 'GPT-5.6 Sol', rates: fixed(2.5, 15, 0.25, 3.125, 6.25) },
+  'openai-gpt-5-5': { label: 'GPT-5.5', rates: fixed(2.5, 15, 0.25) },
+  'openai-gpt-5-5-pro': { label: 'GPT-5.5 Pro', rates: fixed(15, 90, 15) },
+  'openai-gpt-5-2': { label: 'GPT-5.2', rates: fixed(0.875, 7, 0.0875) },
+
+  // Moonshot / Kimi. Yuan per million tokens, including the 5m / 1h write fees.
+  'kimi-k3-1-pro': { label: 'Kimi K3.1 Pro', rates: fixed(cny(13), cny(68), cny(1.3), cny(13), cny(26)) },
+  'kimi-k3-1-pro-highspeed': { label: 'Kimi K3.1 Pro 高速', rates: fixed(cny(26), cny(136), cny(1.3), cny(26), cny(52)) },
+  'kimi-k3': { label: 'Kimi K3', rates: fixed(cny(20), cny(100), cny(2), cny(20), cny(40)) },
+  'kimi-k2-7-code': { label: 'Kimi K2.7 Code', rates: fixed(cny(6.5), cny(27), cny(1.3)) },
+  'kimi-k2-6': { label: 'Kimi K2.6', rates: fixed(cny(6.5), cny(27), cny(1.1)) },
+
+  // MiniMax. Yuan per million tokens. Only M2 publishes a separate cache-write
+  // fee (1.25x input); the newer cards bill a write as ordinary input.
+  'minimax-m4': { label: 'MiniMax M4', rates: fixed(cny(5), cny(20), cny(0.3)) },
+  'minimax-m3-1-flash': { label: 'MiniMax M3.1 Flash', rates: fixed(cny(1), cny(4), cny(0.1)) },
+  'minimax-m3': { label: 'MiniMax M3', rates: fixed(cny(2.1), cny(8.4), cny(0.42)) },
+  'minimax-m2': { label: 'MiniMax M2', rates: fixed(cny(2.1), cny(8.4), cny(0.21), cny(2.625), cny(2.625)) },
+
+  // Zhipu / GLM. Yuan per million tokens. Cache storage is free and a cache
+  // write is billed as ordinary input; only cache reads get the hit price.
+  'glm-5-3': { label: 'GLM-5.3', rates: fixed(cny(8), cny(28), cny(2)) },
+  'glm-5-2': { label: 'GLM-5.2', rates: fixed(cny(8), cny(28), cny(2)) },
+  'glm-5-1': { label: 'GLM-5.1', rates: fixed(cny(6), cny(24), cny(1.3)) },
+  'glm-5-turbo': { label: 'GLM-5 Turbo', rates: fixed(cny(5), cny(22), cny(1.2)) },
+  'glm-5': { label: 'GLM-5', rates: fixed(cny(4), cny(18), cny(1)) },
+  'glm-5-3-flash': { label: 'GLM-5.3 Flash', rates: fixed(cny(0.8), cny(2.8), cny(0.23)) },
+  'glm-4-7': { label: 'GLM-4.7', rates: fixed(cny(2), cny(8), cny(0.4)) },
+}
+
+/** Rates for a fixed-card plan, or undefined when the plan is not one. */
+export function vendorRates(key: string): PricedRates | undefined {
+  const card = VENDOR_CARDS[key]
+  return card ? { ...card.rates, known: true, label: card.label } : undefined
+}
+
+/**
+ * Model ids a transcript may report for these vendors, mapped to their card.
+ * `priceFor` uses this too: a chat run through an Anthropic-compatible endpoint
+ * should be priced by its own vendor, not silently as Opus 5.5.
+ */
+const VENDOR_MODEL_IDS: Record<string, string> = {
+  'gpt-6-astra': 'openai-gpt-6-astra',
+  'gpt-6.1-sol': 'openai-gpt-6-1-sol',
+  'gpt-6.1-terra': 'openai-gpt-6-1-terra',
+  'gpt-6-luna': 'openai-gpt-6-luna',
+  'gpt-5.6-sol': 'openai-gpt-5-6-sol',
+  'gpt-5.5': 'openai-gpt-5-5',
+  'gpt-5.5-pro': 'openai-gpt-5-5-pro',
+  'gpt-5.2': 'openai-gpt-5-2',
+  'kimi-k3.1-pro': 'kimi-k3-1-pro',
+  'kimi-k3.1-pro-highspeed': 'kimi-k3-1-pro-highspeed',
+  'kimi-k3': 'kimi-k3',
+  'kimi-k2.7-code': 'kimi-k2-7-code',
+  'kimi-k2.6': 'kimi-k2-6',
+  'minimax-m4': 'minimax-m4',
+  'minimax-m3.1-flash': 'minimax-m3-1-flash',
+  'minimax-m3.1': 'minimax-m3',
+  'minimax-m3': 'minimax-m3',
+  'minimax-m2': 'minimax-m2',
+  'glm-5.3': 'glm-5-3',
+  'glm-5.2': 'glm-5-2',
+  'glm-5.1': 'glm-5-1',
+  'glm-5-turbo': 'glm-5-turbo',
+  'glm-5': 'glm-5',
+  'glm-5.3-flash': 'glm-5-3-flash',
+  'glm-4.7': 'glm-4-7',
+}
+
 /** Priced as Opus 5.5 (the default model) when the model is not in the table, and flagged. */
 const FALLBACK: Entry = { id: '', label: '未知模型（按 Opus 5.5 计价）', rates: card(4, 20, 0.05) }
 
@@ -109,6 +224,13 @@ export function findEntry(model: string): Entry | undefined {
   const { id } = normalizeModel(model)
   const exact = BY_ID.get(id)
   if (exact) return exact
+  // A transcript run through a compatible endpoint reports the vendor's own
+  // model id; price it by that vendor's card instead of the Claude fallback.
+  const cardKey = VENDOR_MODEL_IDS[id]
+  if (cardKey) {
+    const card = VENDOR_CARDS[cardKey]!
+    return { id, label: card.label, rates: card.rates }
+  }
   // Aliases a session may report instead of an id.
   if (id === 'opus' || id === 'opusplan') return BY_ID.get('claude-opus-5-5')
   if (id === 'sonnet') return BY_ID.get('claude-sonnet-5-5')
@@ -154,7 +276,7 @@ export function modelLabel(model: string): string {
   return !model || model === 'mixed' ? (model === 'mixed' ? '多个模型' : model) : `${model}（不在价格表中：按 Opus 5.5 计价）`
 }
 
-export const PRICES_AS_OF = '2026 年 12 月'
+export const PRICES_AS_OF = '2026 年 12 月 9 日'
 
 // ---------------------------------------------------------------- DeepSeek
 
