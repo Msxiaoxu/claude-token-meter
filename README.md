@@ -1,5 +1,7 @@
 # 用量统计（token-meter）
 
+[简体中文](README.md) | [English](README.en.md)
+
 Claude Code 自带的 `/usage` 只告诉你「这个会话一共用了多少」。这个插件把它拆开来看：**一条消息一行**，让你看清到底是哪条消息把用量吃掉的、为什么。
 
 ---
