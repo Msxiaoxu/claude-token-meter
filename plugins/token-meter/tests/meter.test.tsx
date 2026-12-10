@@ -677,7 +677,7 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
   // the pane keeps. Its default pick is today, every hour of it. The header no
   // longer repeats the whole-chat total — the price cards above already show
   // it — so only the filter's own readout below carries money.
-  expect(await ui.find({ type: 'Text', text: /^按时间筛选$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^读数时间范围$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^本对话合计 ¥/ })).toBeUndefined()
   const kOf = (ms: number): string => {
     const d = new Date(ms)
@@ -771,29 +771,66 @@ test('the pane prices in yuan, picks a vendor then a model, and draws the fortni
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: `${zh} · 起点 20:00，点终点` })).toBeDefined()
 
-  // The message list defaults to all days and the newest few; both the day
-  // filter and "显示全部消息" survive a remount.
+  // The message list defaults to all days and shows every message, paged.
+  // There is no longer a fixed cut-off / "显示全部消息" button. The day
+  // filter survives a remount.
   expect((await ui.find({ key: 'msg-t-all' }))?.props.label).toBe('[全部]')
+  expect(await ui.find({ key: 'msg-all' })).toBeUndefined()
   await ui.press({ key: 'msg-t-today' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ key: 'msg-t-today' }))?.props.label).toBe('[今天]')
-  await ui.press({ key: 'msg-all' })
-  await ui.unmount()
-  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: 'msg-all' }))?.props.label).toBe('只看最近')
-  // "指定日" follows the calendar's picked day; the fixed filters stay put.
+  // "按日历" follows the calendar's picked day; the fixed filters stay put.
   await ui.press({ key: 'msg-t-picked' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ key: 'msg-t-picked' }))?.props.label).toBe('[指定日]')
+  expect((await ui.find({ key: 'msg-t-picked' }))?.props.label).toBe('[按日历]')
   expect((await ui.find({ key: 'msg-t-all' }))?.props.label).toBe('全部')
   await ui.unmount()
 
   // The terminal draws no Svg: the filter gives way to a text bar, the rest stays.
   const term = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect(await term.find({ type: 'Text', text: /^按时间筛选$/ })).toBeDefined()
+  expect(await term.find({ type: 'Text', text: /^读数时间范围$/ })).toBeDefined()
   await term.unmount()
+})
+
+test('both lists show everything by default and page instead of cutting off at 20', async ($, on) => {
+  const clock = mock.clock(on, { now: NOW })
+  engine(on, [WARM], [[]])
+  // 25 messages: more than one page of 20.
+  for (let i = 0; i < 25; i++) {
+    const id = `p${i}`
+    await $.turn.start({ text: `message ${id}`, turnId: id })
+    await runStep($ as never, id, 0)
+    await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: id, reason: 'answer', usage: WARM })
+    await clock.advance(60_000)
+  }
+
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // Default is all days, with every message accounted for — no fixed cut-off.
+  expect((await ui.find({ key: 'msg-t-all' }))?.props.label).toBe('[全部]')
+  expect(await ui.find({ key: 'msg-all' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^列出 25 条 · 全部$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '第 1 / 2 页 · 共 25 条消息' })).toBeDefined()
+  // Newest first: the first page holds p24 but not the oldest p0. The chart
+  // also names every message, so each row's own button is the reliable check.
+  expect(await ui.find({ key: 'toggle-full-p24' })).toBeDefined()
+  expect(await ui.find({ key: 'toggle-full-p0' })).toBeUndefined()
+
+  // Page 2 really holds the older messages, and the page survives a remount.
+  await ui.press({ key: 'msg-page-next' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '第 2 / 2 页 · 共 25 条消息' })).toBeDefined()
+  expect(await ui.find({ key: 'toggle-full-p0' })).toBeDefined()
+  expect(await ui.find({ key: 'msg-page-prev' })).toBeDefined()
+
+  // Changing the list's own time filter resets the page to the first one.
+  await ui.press({ key: 'msg-t-all' })
+  await ui.unmount()
+  ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '第 1 / 2 页 · 共 25 条消息' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('a row names its model, can show its full text, and a model switch says so at once', async ($, on) => {
@@ -1036,12 +1073,14 @@ test('the workspace list still shows every session when the filter hits no day',
   await ui.press({ key: `ws-day-${other}` })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /本时段没有记录/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /本时段命中 0 个/ })).toBeDefined()
+  // The calendar changed the reading, not the list's filter, and no stray
+  // "no records" hint is drawn next to a list that never changed.
+  expect((await ui.find({ key: 'ws-t-all' }))?.props.label).toBe('[全部]')
+  expect(await ui.find({ type: 'Text', text: /本时段没有记录/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /示例会话：改首页文案/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /示例会话：续聊分支/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /0\.80M tokens/ })).toBeDefined()
-  expect(await ui.find({ type: 'Text', text: /本时段无记录/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /日历时段无记录/ })).toBeDefined()
   await ui.unmount()
 })
 
@@ -1060,6 +1099,9 @@ test('the workspace session list has its own time filter, and the calendar alone
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // Default: every session, with the list's own time filter on "全部".
   expect((await ui.find({ key: 'ws-t-all' }))?.props.label).toBe('[全部]')
+  expect(await ui.find({ type: 'Text', text: /列出 \d+ \/ \d+ 个 · 全部/ })).toBeDefined()
+  // No fixed cut-off button either: the session list pages through everything.
+  expect(await ui.find({ key: 'ws-all' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
 
@@ -1067,7 +1109,8 @@ test('the workspace session list has its own time filter, and the calendar alone
   await ui.press({ key: `ws-day-${yesterday}` })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /本时段命中 0 个/ })).toBeDefined()
+  // The list's header still says "all": the calendar alone never filters it.
+  expect(await ui.find({ type: 'Text', text: /列出 \d+ \/ \d+ 个 · 全部/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: first })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: second })).toBeDefined()
 
@@ -1080,7 +1123,7 @@ test('the workspace session list has its own time filter, and the calendar alone
   expect(await ui.find({ type: 'Text', text: second })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /范围没有会话/ })).toBeDefined()
 
-  // "全部" restores the list; "指定日" is the only mode that follows the calendar.
+  // "全部" restores the list; "按日历" is the only mode that follows the calendar.
   await ui.press({ key: 'ws-t-all' })
   await ui.unmount()
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })

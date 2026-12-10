@@ -22,28 +22,28 @@ Claude Code's built-in `/usage` only tells you the session total. This plugin br
 
 The pane opens beside the chat, with **This session / Workspace** tabs at the top.
 
-**This session**: top half for vendor & model, totals, time filters, and cache status; bottom half for the per-message cost chart and message list.
+**This session**: top half for vendor & model, totals, the readout time range, and cache status; bottom half for the per-message cost chart and message list.
 
-<p align="center"><img src="docs/images/pane-overview.png" width="420" alt="Pane, top half: vendor and model picker, session total with input/output split bar, calendar and hour filters, cache countdown, per-message cost chart"></p>
-<p align="center"><sub>Top half: model switching · session total · time filters · cache status</sub></p>
+<p align="center"><img src="docs/images/pane-overview.png" width="420" alt="Pane, top half: vendor and model picker, session total with input/output split bar, readout time range calendar and hour picker, cache countdown, per-message cost chart"></p>
+<p align="center"><sub>Top half: model switching · session total · readout time range · cache status</sub></p>
 
-<p align="center"><img src="docs/images/pane-messages.png" width="420" alt="Pane, bottom half: per-message cost bars, message list with time filters, and the model used by each message"></p>
+<p align="center"><img src="docs/images/pane-messages.png" width="420" alt="Pane, bottom half: per-message cost bars, message list with its own time bar, and the model used by each message"></p>
 <p align="center"><sub>Bottom half: cost chart · message list · model behind each message</sub></p>
 
-**Workspace**: the scope becomes the current local directory tree; the top shows totals plus calendar / hour filters, and below, each session lists its total tokens, cost, and message count.
+**Workspace**: the scope becomes the current local directory tree; the top shows full totals plus the readout time range, and below, each session lists its total tokens, cost, and message count.
 
-<p align="center"><img src="docs/images/pane-workspace-overview.png" width="420" alt="Workspace, top half: This session / Workspace tabs, session and message counts and total tokens for the whole directory tree, calendar and hour filters"></p>
-<p align="center"><sub>Workspace top: whole-tree totals · calendar and hour filters</sub></p>
+<p align="center"><img src="docs/images/pane-workspace-overview.png" width="420" alt="Workspace, top half: This session / Workspace tabs, session and message counts and total tokens for the whole directory tree, readout time range calendar and hour picker"></p>
+<p align="center"><sub>Workspace top: whole-tree totals · readout time range</sub></p>
 
 <p align="center"><img src="docs/images/pane-workspace-sessions.png" width="420" alt="Workspace, bottom half: per-session totals for tokens, cost, message count, and last activity"></p>
-<p align="center"><sub>Workspace bottom: tokens per session · cost · usage in the selected period</sub></p>
+<p align="center"><sub>Workspace bottom: tokens per session · cost · calendar-range usage</sub></p>
 
 The CLI can also generate an HTML report listing every message of a session:
 
 <p align="center"><img src="docs/images/cli-report.png" width="640" alt="CLI HTML report: summary cards, a per-message cost bar chart, and a per-message detail table"></p>
 <p align="center"><sub>CLI report: <code>npm run report -- --html report.html</code></sub></p>
 
-> Screenshots come from an earlier pane build; the vendor / model row has since grown to **6 vendors and 32 models** (GLM added). Trust the pane you actually load.
+> Screenshots come from an earlier pane build: the vendor / model row has since grown to **6 vendors and 32 models** (GLM added), the calendar section is now labelled 读数时间范围 ("readout time range"), and both lists are paged with a 按日历 ("by calendar") button. Trust the pane you actually load.
 
 > The pane itself is in Chinese. Button labels in section 4 are kept as shown, with a translation in parentheses.
 
@@ -85,8 +85,8 @@ After installing, run `/token-meter` to open the pane. For a first look at the f
 **Three things you'll do most often**:
 
 1. **Pick vendor → pick model.** 6 vendors, 32 models (DeepSeek, ChatGPT, Claude, Kimi, MiniMax, GLM); run `npm run report -- --plan-list` for all ids. Switching changes only the ruler used to turn tokens into money — token, message, and session counts never change — and recomputes the entire history, not just new messages.
-2. **Filter by time.** Click a day on the calendar, or switch to **range** to bracket a date span (crossing months is fine), then pick hours within the day; the cost and token readouts below follow. To filter the list at the bottom too, click `指定日` ("picked day") inside that list — the calendar alone only changes the readouts above.
-3. **Drill into details.** In the message list, `详情` ("details") expands the per-request token breakdown behind a message, and `显示更多消息` ("show more messages") reveals longer text; in Workspace each row is a session, and `重新统计` ("rescan") refreshes it.
+2. **Pick a readout time range.** Click a day on the calendar, or switch to **range** to bracket a date span (crossing months is fine), then pick hours within the day; the cost and token readouts above follow. **The calendar only changes the readouts, never the lists.** Each list has its own fixed filter bar (`今天 / 昨天 / 近 7 天 / 全部 / 按日历` — today / yesterday / last 7 days / all / by calendar), both defaulting to **all**; `按日历` ("by calendar") is the one mode that makes a list follow the calendar.
+3. **Drill into details.** Both lists **show everything by default** and page through it 20 rows at a time — no fixed cut-off. In the message list, `详情` ("details") expands the per-request token breakdown behind a message, and `显示更多消息` ("show more messages") reveals longer text; in Workspace each row is a session, and `重新统计` ("rescan") refreshes it.
 
 **Commands**
 
@@ -104,7 +104,7 @@ After installing, run `/token-meter` to open the pane. For a first look at the f
 
 - **Per-message usage**: input / output split, cache-expiry loss, next-message cost prediction.
 - **Multi-vendor price tables**: 6 vendors / 32 models, one click; only the money changes, never the tokens.
-- **Time filters**: single day on the calendar, date range (cross-month), hours within a day, "this month" shortcut.
+- **Readout time range & list filters**: single day on the calendar, date range (cross-month), hours within a day, "this month" shortcut; each list has its own independent time bar.
 - **Workspace totals**: local directory tree (subdirectories and git worktrees) aggregated per session, with resumed / forked sessions deduplicated.
 - **Weekly limit**: this week's usage, reset time, split by conversation.
 - **Status bar & toasts**: a line above the input, a line under each reply, cache-expiry toast.
@@ -131,4 +131,4 @@ npm run stats                                   # summary of all history
 
 **Development**: `npm test` (core pure functions) · `claude plugin test plugins/token-meter` (module) · `claude plugin validate .` (manifest and hooks). Design notes: [docs/DESIGN.md](docs/DESIGN.md); time-filter mockups: [docs/design/calendar-filter-models.html](docs/design/calendar-filter-models.html).
 
-**License & credits**: This project is **a fork of [NessDan/claude-token-usage](https://github.com/NessDan/claude-token-usage)** by **NessDan**, originally released under the MIT License. As required by MIT, the original copyright and permission notices are preserved in full in [LICENSE](LICENSE) (`Copyright (c) 2026 NessDan`); this project is also released under **MIT**. The Chinese UI, CNY pricing, time filters, per-message model display, multi-vendor price tables, Workspace totals, holiday data source, and subsequent maintenance are by **Msxiaoxu** — see [Msxiaoxu/claude-token-meter](https://github.com/Msxiaoxu/claude-token-meter). Holiday data comes from [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn) (MIT), transcribed from State Council General Office announcements.
+**License & credits**: This project is **a fork of [NessDan/claude-token-usage](https://github.com/NessDan/claude-token-usage)** by **NessDan**, originally released under the MIT License. As required by MIT, the original copyright and permission notices are preserved in full in [LICENSE](LICENSE) (`Copyright (c) 2026 NessDan`); this project is also released under **MIT**. The Chinese UI, CNY pricing, readout time range, per-message model display, multi-vendor price tables, Workspace totals, holiday data source, and subsequent maintenance are by **Msxiaoxu** — see [Msxiaoxu/claude-token-meter](https://github.com/Msxiaoxu/claude-token-meter). Holiday data comes from [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn) (MIT), transcribed from State Council General Office announcements.

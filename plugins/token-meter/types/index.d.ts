@@ -338,7 +338,8 @@ export type MeterUi = {
     picked: number[]
   } | null
   /** List every message of the chat, not just the newest few. */
-  msgAll?: boolean
+  /** Zero-based page of the message list. Both lists are paged, never truncated to a fixed count. */
+  msgPage?: number
   /** Include notices the app or a background task wrote, which are not messages you sent. */
   msgMachine?: boolean
   /** Which days of messages to list. 'picked' follows the day (or range) selected in the calendar above. */
@@ -349,8 +350,8 @@ export type MeterUi = {
   fullMsgs?: string[]
   /** Which view the pane shows: this chat, or every session in its project directory. */
   tab?: 'session' | 'workspace'
-  /** List every session of the workspace, not just the highest-cost twenty. Defaults to true. */
-  wsAll?: boolean
+  /** Zero-based page of the workspace session list. */
+  wsPage?: number
   /** Which days of workspace sessions to list. 'picked' follows the calendar's day/range. */
   wsTime?: 'today' | 'yesterday' | 'week' | 'all' | 'picked'
 }

@@ -85,8 +85,13 @@ const TITLE = '用量统计'
 const READ_LIMIT = 4_000_000
 /** Past this much transcript text the Node helper does the reading. */
 const IN_PROCESS_LIMIT = 16_000_000
-/** Messages listed by default; "显示全部消息" lifts the cap (the view keeps up to 300). */
-const PANE_ROWS = 20
+/** Both lists show every row, paged — never a fixed cut-off. The view keeps up to 300 messages. */
+const LIST_PAGE_SIZE = 20
+/** Header wording for the list's own time filter. The calendar is separate. */
+const LIST_SCOPE_NAMES: Record<string, string> = { today: '今天', yesterday: '昨天', week: '近 7 天' }
+function listScopeName(k: string, picked: string): string {
+  return k === 'all' ? '全部' : k === 'picked' ? `按日历 ${picked}` : LIST_SCOPE_NAMES[k] ?? k
+}
 /** Development aid: when set, every rebuild writes a summary of the view here. Off in the shipped mod. */
 const SNAPSHOT_PATH: string = ''
 /** The pane's notes toggle, kept with the expanded rows. */
@@ -108,7 +113,7 @@ const LIVE = atom({ plugin: 'token-meter', key: 'live' } as const, { exchanges: 
 const LIMIT_LOG = atom({ plugin: 'token-meter', key: 'limitLog' } as const, [], { shape: 'limits-1' })
 const MEASURE = atom({ plugin: 'token-meter', key: 'measure' } as const, null, { shape: 'measure-1' })
 const TRANSCRIPT = atom({ plugin: 'token-meter', key: 'transcript' } as const, null)
-const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgAll: false, msgMachine: false, msgTime: 'all' as const, pricing: null, fullMsgs: [] as string[], tab: 'session' as const, wsAll: true, wsTime: 'all' as const }, { shape: 'ui-7' })
+const UI = atom({ plugin: 'token-meter', key: 'ui' } as const, { expanded: [], bandHidden: false, notesHidden: false, plan: DEFAULT_PLAN, tf: null, msgMachine: false, msgTime: 'all' as const, msgPage: 0, pricing: null, fullMsgs: [] as string[], tab: 'session' as const, wsTime: 'all' as const, wsPage: 0 }, { shape: 'ui-8' })
 const TICK = atom({ plugin: 'token-meter', key: 'tick' } as const, 0)
 const WEEKLY = atom({ plugin: 'token-meter', key: 'weekly' } as const, null, { shape: 'weekly-1' })
 const WORKSPACE = atom({ plugin: 'token-meter', key: 'workspace' } as const, null, { shape: 'workspace-2' })
@@ -1317,7 +1322,7 @@ type WorkspacePaneArgs = {
   /** Writes the calendar/hour filter; `$` stays in the pane's own closure. */
   setTf: (patch: Partial<TimeFilter>) => void
   /** Writes the session list's independent controls; `$` stays in the pane's closure. */
-  setWs: (patch: { wsAll?: boolean; wsTime?: WsTime }) => void
+  setWs: (patch: { wsPage?: number; wsTime?: WsTime }) => void
   /** Starts a fresh scan of the project folder. */
   scan: () => void
 }
@@ -1349,9 +1354,8 @@ function WorkspacePane(a: WorkspacePaneArgs) {
   const name = ws.label ?? workspaceTailOf(ws.dir)
   const tf: TimeFilter = ui.tf ?? defaultTf(now)
   // The session list has its own day filter. The calendar above only changes
-  // the readout; `指定日` is the one control that intentionally follows it.
+  // the readout; `按日历` is the one control that intentionally follows it.
   const wsTime: WsTime = ui.wsTime ?? 'all'
-  const wsAll = ui.wsAll !== false
   const todayK = dateKey(now)
   const yesterdayK = dateKey(now - 86_400_000)
   const weekStart = keyDate(todayK) - 6 * 86_400_000
@@ -1518,7 +1522,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
 
   const filter = (
     <Box key="ws-filter" flexDirection="column" gap="xs">
-      {label('ws-tf-label', '按时间筛选')}
+      {label('ws-tf-label', '读数时间范围')}
       <Box flexDirection="row" alignItems="center" gap="sm">
         <Button key="ws-tf-prev" plain dimColor label="‹" onPress={() => setTf({ month: shiftMonth(tf.month, -1) })} />
         <Text weight="medium" tabular>
@@ -1540,7 +1544,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
         <Button key="ws-tf-dm-range" plain dimColor={tf.dm !== 'range'} label={tf.dm === 'range' ? '[区间]' : '区间'} onPress={() => setTf({ dm: 'range', d1: null, d2: null })} />
         <Box flexGrow={1} />
         <Text size="caption" dimColor wrap="truncate-end">
-          暖色=今天 · 深色=选中
+          暖色=今天 · 深色=选中 · 点日期只改读数
         </Text>
       </Box>
       <Box flexDirection="row" gap="xs">
@@ -1689,17 +1693,17 @@ function WorkspacePane(a: WorkspacePaneArgs) {
     </Box>
   )
 
-  // The calendar above never filters this list by itself. The list's own time
-  // buttons do; `指定日` is the only mode that reads the calendar's days. By
-  // default every session in the directory tree is listed, newest work first
-  // within the same total spend.
+  // The calendar above never filters this list by itself: the fixed bar above
+  // the list does, and `按日历` is the one mode that reads the calendar's days.
+  // Every matching session is listed, paged — never cut off at a fixed count.
   const sortByPicked = wsTime === 'picked' && !!pickedLo
   const rows = ws.sessions
     .filter(inWsTime)
     .map(s => ({ s, w: perSession.get(s.id) ?? { usd: 0, tokens: 0, msgs: 0 } }))
     .sort((x, y) => (sortByPicked ? y.w.usd - x.w.usd : 0) || y.s.usd - x.s.usd || y.s.last - x.s.last)
-  const shownRows = wsAll ? rows : rows.slice(0, 20)
-  const hidden = rows.length - shownRows.length
+  const pages = Math.max(1, Math.ceil(rows.length / LIST_PAGE_SIZE))
+  const page = Math.min(Math.max(0, ui.wsPage ?? 0), pages - 1)
+  const shownRows = rows.slice(page * LIST_PAGE_SIZE, (page + 1) * LIST_PAGE_SIZE)
 
   const rowNodes = shownRows.map(({ s, w }) => (
     <Box key={`ws-${s.id}`} flexDirection="column" gap="xs" marginTop="lg">
@@ -1720,7 +1724,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
       </Box>
       <Text size="caption" dimColor wrap="truncate-end">
         {dayClock(s.last, now)} · 共 {s.msgs} 条消息
-        {w.usd > 0 || w.msgs > 0 ? ` · 本时段 ${fmtMoney(w.usd)} / ${w.msgs} 条` : ' · 本时段无记录'}
+        {w.usd > 0 || w.msgs > 0 ? ` · 日历时段 ${fmtMoney(w.usd)} / ${w.msgs} 条` : ' · 日历时段无记录'}
         {s.copy ? ' · 延续较早的会话，只计新增' : ''}
       </Text>
     </Box>
@@ -1733,7 +1737,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
           会话 · 每个会话用了多少
         </Text>
         <Text size="caption" dimColor tabular>
-          列出 {rows.length} / {ws.sessions.length} 个会话 · 本时段命中 {selSessions} 个
+          列出 {rows.length} / {ws.sessions.length} 个 · {listScopeName(wsTime, pickedName)}
         </Text>
       </Box>
       <Box flexDirection="row" gap="xs" alignItems="center">
@@ -1745,15 +1749,10 @@ function WorkspacePane(a: WorkspacePaneArgs) {
           ['yesterday', '昨天'],
           ['week', '近 7 天'],
           ['all', '全部'],
+          ['picked', '按日历'],
         ] as const).map(([k, title]) => (
           <Button key={`ws-t-${k}`} plain dimColor={wsTime !== k} label={wsTime === k ? `[${title}]` : title} onPress={() => setWs({ wsTime: k })} />
         ))}
-      </Box>
-      <Box flexDirection="row" gap="xs" alignItems="center">
-        <Button key="ws-t-picked" plain dimColor={wsTime !== 'picked'} label={wsTime === 'picked' ? '[指定日]' : '指定日'} onPress={() => setWs({ wsTime: 'picked' })} />
-        <Text size="caption" dimColor wrap="truncate-end">
-          {pickedName} · 跟上面日历选中的那天或区间；不点它，日历只改上面的读数
-        </Text>
       </Box>
     </Box>
   )
@@ -1764,13 +1763,6 @@ function WorkspacePane(a: WorkspacePaneArgs) {
       {head}
       {filter}
       {listFilter}
-      {selSessions === 0 ? (
-        <Box marginTop="lg">
-          <Text size="caption" dimColor wrap="truncate-end">
-            本时段没有记录；会话列表由下面的「列表时间」独立控制，点「全部」可看当前目录树里的所有会话。
-          </Text>
-        </Box>
-      ) : null}
       {rows.length === 0 ? (
         <Box marginTop="lg">
           <Text size="caption" dimColor wrap="truncate-end">
@@ -1779,17 +1771,16 @@ function WorkspacePane(a: WorkspacePaneArgs) {
         </Box>
       ) : null}
       {rowNodes}
-      {hidden > 0 ? (
-        <Box marginTop="lg">
-          <Text size="caption" dimColor>
-            另有 {hidden} 个会话未显示。
+      {pages > 1 ? (
+        <Box key="ws-pager" flexDirection="row" alignItems="center" gap="sm" marginTop="lg">
+          {page > 0 ? <Button key="ws-page-prev" plain dimColor label="‹ 上一页" onPress={() => setWs({ wsPage: page - 1 })} /> : null}
+          <Text size="caption" dimColor tabular>
+            第 {page + 1} / {pages} 页 · 共 {rows.length} 个会话
           </Text>
+          {page < pages - 1 ? <Button key="ws-page-next" plain dimColor label="下一页 ›" onPress={() => setWs({ wsPage: page + 1 })} /> : null}
         </Box>
       ) : null}
       <Box flexDirection="row" gap="sm" marginTop="lg">
-        {rows.length > 20 ? (
-          <Button key="ws-all" plain dimColor label={wsAll ? '只看费用最高的 20 个' : `显示全部 ${rows.length} 个会话`} onPress={() => setWs({ wsAll: !wsAll })} />
-        ) : null}
         <Button key="ws-refresh" plain dimColor label="重新统计" onPress={scan} />
       </Box>
       <Box marginTop="lg">
@@ -2222,7 +2213,7 @@ export const register: Register = on => {
         ws,
         tabs,
         setTf: patch => void update($, UI, u => ({ ...u, tf: { ...(u.tf ?? defaultTf(now)), ...patch } })),
-        setWs: patch => void update($, UI, u => ({ ...u, ...patch })),
+        setWs: patch => void update($, UI, u => ({ ...u, ...patch, ...(patch.wsTime ? { wsPage: 0 } : {}) })),
         scan: () => void scanWorkspace($, planKey),
       })
     }
@@ -2241,7 +2232,7 @@ export const register: Register = on => {
     const ttl = view.ttl
     const est = estimateNext(reqOfLastMain(view.lastMain, ttl), now, ttl, priceActive, view.compactedAt)
     // Newest first. The list below filters this: only what you sent, by day,
-    // with a button to show every message the view holds.
+    // and pages through every message the view holds.
     const allRows = view.rows.slice().reverse()
     const expanded = new Set(ui.expanded)
     const approx = view.estimatedRequests ? '≈' : ''
@@ -2537,7 +2528,7 @@ export const register: Register = on => {
 
     const filter = (
       <Box key="filter" flexDirection="column" gap="xs">
-        {label('tf-label', '按时间筛选')}
+        {label('tf-label', '读数时间范围')}
         <Box flexDirection="row" alignItems="center" gap="sm">
           <Button key="tf-prev" plain dimColor label="‹" onPress={() => setTf({ month: shiftMonth(tf.month, -1) })} />
           <Text weight="medium" tabular>
@@ -2559,7 +2550,7 @@ export const register: Register = on => {
           <Button key="tf-dm-range" plain dimColor={tf.dm !== 'range'} label={tf.dm === 'range' ? '[区间]' : '区间'} onPress={() => setTf({ dm: 'range', d1: null, d2: null })} />
           <Box flexGrow={1} />
           <Text size="caption" dimColor wrap="truncate-end">
-            暖色=今天 · 深色=选中 · 点整格可筛
+            暖色=今天 · 深色=选中 · 点日期只改读数
           </Text>
         </Box>
         {/* Seven vertical columns, not a header row plus one row per week.
@@ -2993,19 +2984,18 @@ export const register: Register = on => {
     )
 
     // ------------------------------------------------ messages
-    const msgAll = ui.msgAll === true
     const msgMachine = ui.msgMachine === true
     const msgTime = ui.msgTime ?? 'all'
     type MsgTime = 'today' | 'yesterday' | 'week' | 'all' | 'picked'
-    const setMsg = (patch: { msgAll?: boolean; msgMachine?: boolean; msgTime?: MsgTime }): void => {
-      void update($, UI, u => ({ ...u, ...patch }))
+    const setMsg = (patch: { msgMachine?: boolean; msgTime?: MsgTime; msgPage?: number }): void => {
+      void update($, UI, u => ({ ...u, ...patch, ...(patch.msgTime ? { msgPage: 0 } : {}) }))
     }
     const person = (r: MeterRow): boolean => originClass(r.origin) === 'person'
     const todayK = dateKey(now)
     const yesterdayK = dateKey(now - 86_400_000)
     const weekStart = keyDate(todayK) - 6 * 86_400_000
     const shortDay = (k: string): string => `${+k.slice(5, 7)}/${+k.slice(8)}`
-    // "指定日" follows the calendar above: one day, or the whole range when
+    // "按日历" follows the calendar above: one day, or the whole range when
     // the calendar is in range mode. Nothing picked yet means no restriction.
     const pickedName = !tf.d1 ? '先在日历选日期' : tf.dm === 'range' && tf.d2 ? `${shortDay(tf.d1)}–${shortDay(tf.d2)}` : shortDay(tf.d1)
     const inMsgTime = (r: MeterRow): boolean => {
@@ -3024,8 +3014,9 @@ export const register: Register = on => {
     // Notices an app event or a background task wrote are not messages you sent:
     // they stay out unless asked for. Their spend is still in the totals above.
     const listed = allRows.filter(r => r.origin !== 'background' && (msgMachine || person(r)) && inMsgTime(r))
-    const shownRows = msgAll ? listed : listed.slice(0, PANE_ROWS)
-    const hiddenMsgs = listed.length - shownRows.length
+    const pages = Math.max(1, Math.ceil(listed.length / LIST_PAGE_SIZE))
+    const page = Math.min(Math.max(0, ui.msgPage ?? 0), pages - 1)
+    const shownRows = listed.slice(page * LIST_PAGE_SIZE, (page + 1) * LIST_PAGE_SIZE)
     const machineCount = allRows.filter(r => r.origin !== 'background' && !person(r)).length
 
     const rowNodes = shownRows.map(row => {
@@ -3182,11 +3173,7 @@ export const register: Register = on => {
             </Text>
           </Box>
         ) : null}
-        {hiddenMsgs > 0 ? (
-          <Text size="caption" dimColor>
-            另有 {hiddenMsgs} 条消息未显示（点「显示全部消息」看本会话的全部消息）。
-          </Text>
-        ) : null}
+        {/* Every matching message is paged above, never cut off at a fixed count. */}
         {!msgMachine && machineCount > 0 ? (
           <Text size="caption" dimColor>
             另有 {machineCount} 条后台任务/应用通知，不是你发的消息，默认不列出（用量已计入合计）。
@@ -3262,32 +3249,41 @@ export const register: Register = on => {
             </Text>
             <Box flexDirection="row" gap="xs">
               <Button key="msg-machine" plain dimColor={!msgMachine} label={msgMachine ? '[含后台通知]' : '含后台通知'} onPress={() => setMsg({ msgMachine: !msgMachine })} />
-              <Button key="msg-all" plain dimColor label={msgAll ? '只看最近' : '显示全部消息'} onPress={() => setMsg({ msgAll: !msgAll })} />
             </Box>
+          </Box>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" dimColor tabular>
+              列出 {listed.length} 条 · {listScopeName(msgTime, pickedName)}
+            </Text>
+            <Text size="caption" dimColor tabular>
+              {pages > 1 ? `第 ${page + 1} / ${pages} 页` : ''}
+            </Text>
           </Box>
           <Box flexDirection="row" gap="xs" alignItems="center">
             <Text size="caption" dimColor>
-              时间
+              列表时间
             </Text>
             {([
               ['today', '今天'],
               ['yesterday', '昨天'],
               ['week', '近 7 天'],
               ['all', '全部'],
+              ['picked', '按日历'],
             ] as const).map(([k, name]) => (
               <Button key={`msg-t-${k}`} plain dimColor={msgTime !== k} label={msgTime === k ? `[${name}]` : name} onPress={() => setMsg({ msgTime: k })} />
             ))}
           </Box>
-          {/* The fixed filters stay. This one follows the calendar: pick any
-              day (or a range) above, then list only its messages here. */}
-          <Box flexDirection="row" gap="xs" alignItems="center">
-            <Button key="msg-t-picked" plain dimColor={msgTime !== 'picked'} label={msgTime === 'picked' ? '[指定日]' : '指定日'} onPress={() => setMsg({ msgTime: 'picked' })} />
-            <Text size="caption" dimColor wrap="truncate-end">
-              {pickedName} · 跟上面日历选中的那天，区间则按整段
-            </Text>
-          </Box>
         </Box>
         {rowNodes}
+        {pages > 1 ? (
+          <Box key="msg-pager" flexDirection="row" alignItems="center" gap="sm" marginTop="lg">
+            {page > 0 ? <Button key="msg-page-prev" plain dimColor label="‹ 上一页" onPress={() => setMsg({ msgPage: page - 1 })} /> : null}
+            <Text size="caption" dimColor tabular>
+              第 {page + 1} / {pages} 页 · 共 {listed.length} 条消息
+            </Text>
+            {page < pages - 1 ? <Button key="msg-page-next" plain dimColor label="下一页 ›" onPress={() => setMsg({ msgPage: page + 1 })} /> : null}
+          </Box>
+        ) : null}
         {notes}
       </Box>
     )

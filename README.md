@@ -22,28 +22,28 @@ Claude Code 自带的 `/usage` 只告诉你「这个会话一共用了多少」�
 
 面板在聊天旁边打开，顶部有 **本会话 / 工作区** 两个标签。
 
-**本会话**：上半屏选供应商和模型、看合计、按时间筛选、看缓存；下半屏是每条消息的费用图和消息列表。
+**本会话**：上半屏选供应商和模型、看合计、选读数时间范围、看缓存；下半屏是每条消息的费用图和消息列表。
 
-<p align="center"><img src="docs/images/pane-overview.png" width="420" alt="面板上半屏：供应商与模型、本对话合计与输入/输出拆分条、按时间筛选的月历与当天时段、缓存倒计时、每条消息费用图"></p>
-<p align="center"><sub>上半屏：模型切换 · 本对话合计 · 按时间筛选 · 缓存状态</sub></p>
+<p align="center"><img src="docs/images/pane-overview.png" width="420" alt="面板上半屏：供应商与模型、本对话合计与输入/输出拆分条、读数时间范围的月历与当天时段、缓存倒计时、每条消息费用图"></p>
+<p align="center"><sub>上半屏：模型切换 · 本对话合计 · 读数时间范围 · 缓存状态</sub></p>
 
-<p align="center"><img src="docs/images/pane-messages.png" width="420" alt="面板下半屏：每条消息的费用柱状图、消息列表与时间筛选、每条消息显示模型和金额"></p>
+<p align="center"><img src="docs/images/pane-messages.png" width="420" alt="面板下半屏：每条消息的费用柱状图、带独立时间栏的消息列表、每条消息显示模型和金额"></p>
 <p align="center"><sub>下半屏：费用图 · 消息列表 · 每条消息用的模型</sub></p>
 
-**工作区**：统计范围变成当前本地目录树，顶部是合计与日历 / 时段筛选，下面按会话列出总 tokens、费用和消息数。
+**工作区**：统计范围变成当前本地目录树，顶部是全量合计与读数时间范围，下面按会话列出总 tokens、费用和消息数。
 
-<p align="center"><img src="docs/images/pane-workspace-overview.png" width="420" alt="工作区上半屏：本会话 / 工作区两个标签、整个目录树的会话数消息数总 tokens、按时间筛选的月历和当天时段"></p>
-<p align="center"><sub>工作区上半屏：整个目录树合计 · 日历与时段筛选</sub></p>
+<p align="center"><img src="docs/images/pane-workspace-overview.png" width="420" alt="工作区上半屏：本会话 / 工作区两个标签、整个目录树的会话数消息数总 tokens、读数时间范围的月历和当天时段"></p>
+<p align="center"><sub>工作区上半屏：整个目录树合计 · 读数时间范围</sub></p>
 
 <p align="center"><img src="docs/images/pane-workspace-sessions.png" width="420" alt="工作区下半屏：按会话列出每个会话的总 tokens、总费用、消息数、最近活跃时间"></p>
-<p align="center"><sub>工作区下半屏：每个会话用了多少 tokens · 费用 · 本时段用量</sub></p>
+<p align="center"><sub>工作区下半屏：每个会话用了多少 tokens · 费用 · 日历时段用量</sub></p>
 
 命令行还能生成一份 HTML 报告，把某个会话的所有消息列成表：
 
 <p align="center"><img src="docs/images/cli-report.png" width="640" alt="命令行 HTML 报告：顶部合计卡片、每条消息的费用柱状图、逐条消息明细表"></p>
 <p align="center"><sub>命令行报告：<code>npm run report -- --html report.html</code></sub></p>
 
-> 截图取自较早的面板版本；供应商 / 模型按钮后来扩到 **6 家 32 个模型**（新增 GLM），以你实际加载的面板为准。
+> 截图取自较早的面板版本：供应商 / 模型按钮后来扩到 **6 家 32 个模型**（新增 GLM），日历区标题改为「读数时间范围」、两个列表改为分页且按钮改成「按日历」。以你实际加载的面板为准。
 
 ---
 
@@ -83,8 +83,8 @@ claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 **常用三步**：
 
 1. **选供应商 → 选模型**。一共 6 家 32 个模型（DeepSeek、ChatGPT、Claude、Kimi、MiniMax、GLM），完整 id 用 `npm run report -- --plan-list` 查。换的是换算钱用的尺子，token 数、消息数、会话数永远不变；切换后会重算整段历史，不只是新消息。
-2. **按时间筛选**。月历点某一天、或切「区间」框一段日期（可跨月），再挑当天哪几个小时；下方的金额和 tokens 读数会跟着变。想让最下面的列表也按日历筛，点列表里的 `指定日`——日历本身只改上方读数。
-3. **看明细**。消息列表里点 `详情` 展开这条消息背后每一次请求的 token 明细，点 `显示更多消息` 看更长的原文；工作区页每行是一个会话，点 `重新统计` 可刷新。
+2. **选读数时间范围**。月历点某一天、或切「区间」框一段日期（可跨月），再挑当天哪几个小时；上方的金额和 tokens 读数会跟着变。**日历只改读数，不会自动筛列表**——两个列表各有自己的固定筛选栏（`今天 / 昨天 / 近 7 天 / 全部 / 按日历`），默认都是「全部」，点 `按日历` 才让列表跟日历走。
+3. **看明细**。两个列表都**默认列出全部内容**，内容多时按 20 条一页翻页，不截断固定条数。消息列表里点 `详情` 展开这条消息背后每一次请求的 token 明细，点 `显示更多消息` 看更长的原文；工作区页每行是一个会话，点 `重新统计` 可刷新。
 
 **命令一览**
 
@@ -102,7 +102,7 @@ claude plugin install token-meter --marketplace Msxiaoxu/claude-token-meter
 
 - **逐条消息用量**：输入 / 输出拆分、缓存过期损失、下一条消息的花费预测。
 - **多供应商价目表**：6 家 32 个模型一键切换，只改金额不改 token 数。
-- **时间筛选**：月历单日 / 区间（支持跨月）、当天时段、本月快捷。
+- **读数时间范围与列表筛选**：月历单日 / 区间（支持跨月）、当天时段、本月快捷；两个列表另有独立时间栏。
 - **工作区统计**：本地目录树（含子目录与 git worktree）按会话汇总，续聊 / 分支去重。
 - **每周限额**：本周用量、重置时间、按对话拆分。
 - **状态带与提示**：输入框上方一条、回复下方一行、缓存过期 toast。
@@ -129,4 +129,4 @@ npm run stats                                   # 汇总全部历史
 
 **开发**：`npm test`（核心纯函数）· `claude plugin test plugins/token-meter`（模组）· `claude plugin validate .`（清单与 hooks 校验）。设计笔记见 [docs/DESIGN.md](docs/DESIGN.md)，时间筛选设计稿见 [docs/design/calendar-filter-models.html](docs/design/calendar-filter-models.html)。
 
-**许可证与致谢**：本项目**基于 [NessDan/claude-token-usage](https://github.com/NessDan/claude-token-usage) 修改**，原作者 **NessDan**，原项目以 MIT 许可证发布。按 MIT 的要求，原始版权声明与许可声明完整保留在 [LICENSE](LICENSE) 中（`Copyright (c) 2026 NessDan`），本项目同样以 **MIT** 许可证发布。中文界面、人民币计价、按时间筛选、消息模型显示、多供应商价目表、工作区统计、节假日数据源等改动与后续维护由 **Msxiaoxu** 完成，仓库见 [Msxiaoxu/claude-token-meter](https://github.com/Msxiaoxu/claude-token-meter)。节假日数据来自 [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)（MIT），依据国务院办公厅公告转录。
+**许可证与致谢**：本项目**基于 [NessDan/claude-token-usage](https://github.com/NessDan/claude-token-usage) 修改**，原作者 **NessDan**，原项目以 MIT 许可证发布。按 MIT 的要求，原始版权声明与许可声明完整保留在 [LICENSE](LICENSE) 中（`Copyright (c) 2026 NessDan`），本项目同样以 **MIT** 许可证发布。中文界面、人民币计价、读数时间范围、消息模型显示、多供应商价目表、工作区统计、节假日数据源等改动与后续维护由 **Msxiaoxu** 完成，仓库见 [Msxiaoxu/claude-token-meter](https://github.com/Msxiaoxu/claude-token-meter)。节假日数据来自 [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)（MIT），依据国务院办公厅公告转录。
