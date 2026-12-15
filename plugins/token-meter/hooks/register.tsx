@@ -195,6 +195,13 @@ function clock(ms: number): string {
   return `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+/** Full local date and time to the minute, no weekday — every row's timestamp. */
+function dateTime(ms: number): string {
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 function clockSeconds(ms: number): string {
   const d = new Date(ms)
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
@@ -402,24 +409,11 @@ function limitWords(r: MeterRow): string | undefined {
   return `套餐（全部会话${since}）：${each.join(' · ')}`
 }
 
-/** A message's estimated share of the weekly limit, "≈0.12%", once the calibration is ready. */
-function shareWords(r: MeterRow, calib: WeeklyState | null): string | undefined {
-  const share = estimatedShare(r.subUsd, calib)
-  return share === undefined ? undefined : `每周 ${fmtEstimate(share)}`
-}
-
-/** A time, with its weekday when it was not today. */
-function dayClock(ms: number, now: number): string {
-  const d = new Date(ms)
-  if (d.toDateString() === new Date(now).toDateString()) return clock(ms)
-  return `${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][d.getDay()]} ${clock(ms)}`
-}
-
 /** The notes on the weekly share: what the estimate is based on, or, until it is ready, what the figure is and how far the calibration has got. */
-function weeklyNote(w: WeeklyState | null, now: number): string {
+function weeklyNote(w: WeeklyState | null): string {
   if (w && w.ready) {
     const chats = `${w.chats} 个对话`
-    return `每周占比（≈）是估算：消息的人民币金额乘以你的每周限额在这台电脑上的对话花费时的变化率。每周限额的 1% ≈ 这里 ${fmtMoney(1 / w.pointsPerUsd)} 的用量，来自 ${dayClock(w.from ?? w.at, now)} 以来 ${chats} 花费 ${fmtMoney(w.usd)} 所测得的 ${w.points} 个点。`
+    return `每周占比（≈）是估算：消息的人民币金额乘以你的每周限额在这台电脑上的对话花费时的变化率。每周限额的 1% ≈ 这里 ${fmtMoney(1 / w.pointsPerUsd)} 的用量，来自 ${dateTime(w.from ?? w.at)} 以来 ${chats} 花费 ${fmtMoney(w.usd)} 所测得的 ${w.points} 个点。`
   }
   const sofar = !w || !w.points ? '' : w.points < w.minPoints ? `（目前 ${w.points} 个）` : `（目前 ${w.points} 个，时间还不够接近）`
   return `每周占比是消息运行期间 Claude Code 自己的每周限额读数的变化。它覆盖整个账户，所以同时运行的其他对话也计入，且读数以整档变化，小消息会显示为不足一档。一旦在对话工作期间、时间相近的档变之间测到 ${MIN_POINTS} 个点${sofar}，每条消息就改用估算，标记为 ≈。`
@@ -481,29 +475,25 @@ function fmtPct(p: number): string {
   return Number.isInteger(p) ? `${p}%` : `${p.toFixed(1)}%`
 }
 
-/** The one line shown beneath Claude's answer for the message that just finished. */
-function noteLine(r: MeterRow, ttl: Ttl, calib: WeeklyState | null): string {
-  const parts = [`用量：输入 ${fmtMoney(r.you)}（${youWords(r)}）`, `输出 ${r.estimated ? '≈' : ''}${fmtMoney(r.claude)}（${claudeWords(r)}）`]
-  const share = shareWords(r, calib)
-  if (share) parts.push(share)
-  const plan = limitWords(r)
-  if (plan) parts.push(plan)
-  // Each lapse with its own figure: the first request's, mid-turn ones, agents'.
-  const mid = r.midTurn.reduce((s, m) => s + m.penalty, 0)
-  const first = r.penalty - mid - r.agentCold.penalty
-  if (first > 0.005) {
-    const why =
-      r.reason === 'idle'
-        ? originClass(r.origin) === 'person'
-          ? `离开 ${fmtDuration(r.idleMs ?? 0)} 后，超过${ttlWords(ttl)}缓存`
-          : `Claude 上次请求 ${fmtDuration(r.idleMs ?? 0)} 后，超过${ttlWords(ttl)}缓存`
-        : r.reason === 'model-switch'
-          ? '模型已切换'
-          : '缓存未命中'
-    parts.push(`▲ ${why}：+${fmtMoney(first)}`)
-  }
-  if (mid > 0.005) parts.push(`▲ 轮内等待：+${fmtMoney(mid)}`)
-  if (r.agentCold.penalty > 0.005) parts.push(`△ 代理缓存：+${fmtMoney(r.agentCold.penalty)}`)
+/**
+ * The one line beneath Claude's answer: the numbers people actually ask about
+ * for the message that just finished — what its input and its output each cost
+ * and how many tokens each took, then the same two for the whole message.
+ * The pane keeps the fine print (cache reasons, request counts, plan points),
+ * so this line deliberately stays short.
+ */
+function noteLine(r: MeterRow): string {
+  const approx = r.estimated ? '≈' : ''
+  // r.tokens is every token in the exchange; r.out is its output side.
+  const input = Math.max(0, r.tokens - r.out)
+  const parts = [
+    `本条用量：输入 ${fmtMoney(r.you)} / ${fmtTokens(input)} tokens`,
+    `输出 ${approx}${fmtMoney(r.claude)} / ${approx}${fmtTokens(r.out)} tokens`,
+    `合计 ${approx}${fmtMoney(r.total)} / ${approx}${fmtTokens(r.tokens)} tokens`,
+  ]
+  // One figure for every lapsed cache in this message, whatever caused it;
+  // the reasons and the per-request split stay in the pane's details.
+  if (r.penalty > 0.005) parts.push(`▲ 缓存过期多花 ${fmtMoney(r.penalty)}`)
   return parts.join(' · ')
 }
 
@@ -1723,7 +1713,7 @@ function WorkspacePane(a: WorkspacePaneArgs) {
         </Box>
       </Box>
       <Text size="caption" dimColor wrap="truncate-end">
-        {dayClock(s.last, now)} · 共 {s.msgs} 条消息
+        {dateTime(s.last)} · 共 {s.msgs} 条消息
         {w.usd > 0 || w.msgs > 0 ? ` · 日历时段 ${fmtMoney(w.usd)} / ${w.msgs} 条` : ' · 日历时段无记录'}
         {s.copy ? ' · 延续较早的会话，只计新增' : ''}
       </Text>
@@ -2002,7 +1992,7 @@ export const register: Register = on => {
         await recalibrate($)
         const view = await read($, VIEW)
         const row = view?.rows.find(x => x.id === e.turnId)
-        if (view && row && row.mainReqs > 0) return { ...r, text: noteLine(row, view.ttl, await read($, WEEKLY)) }
+        if (view && row && row.mainReqs > 0) return { ...r, text: noteLine(row) }
       }
     } catch {
       // the meter never breaks a turn
@@ -2702,7 +2692,7 @@ export const register: Register = on => {
           ? Math.max(0, wk.pct - before - share - others.reduce((s, c) => s + c.usd * rate, 0))
           : undefined
       // Each part, in the bar's order and the list's: this chat, the others, the rest together, Unknown.
-      const chatName = (c: { title?: string; from?: number }) => c.title ?? (c.from ? `另一对话（${dayClock(c.from, now)} 起）` : '另一对话')
+      const chatName = (c: { title?: string; from?: number }) => c.title ?? (c.from ? `另一对话（${dateTime(c.from)} 起）` : '另一对话')
       const byChat = [
         { key: 'own', color: THIS_CHAT_FILL, name: '本对话', usd: ownUsd, strong: true },
         ...named.map((c, i) => ({ key: c.id, color: OTHER_CHAT_FILLS[i]!, name: chatName(c), usd: c.usd, strong: false })),
@@ -2724,7 +2714,7 @@ export const register: Register = on => {
       const lines: { key: string; color: string; name: string; value: string; strong?: boolean }[] = []
       if (others.length || unknown || (rate !== undefined && before)) {
         // What the reading showed when a chat here first saw the reset: use from before then.
-        if (reset && before && rate !== undefined) lines.push({ key: 'before', color: BEFORE_RESET_FILL, name: `${dayClock(reset.at, now)} 前已用`, value: fmtPct(before) })
+        if (reset && before && rate !== undefined) lines.push({ key: 'before', color: BEFORE_RESET_FILL, name: `${dateTime(reset.at)} 前已用`, value: fmtPct(before) })
         for (const c of byChat) lines.push({ key: c.key, color: c.color, name: c.name, value: amount(c.usd), strong: c.strong })
         if (unknown) lines.push({ key: 'unknown', color: UNKNOWN_FILL, name: '未知', value: `≈${fmtShare(unknown)}` })
       }
@@ -2741,19 +2731,19 @@ export const register: Register = on => {
                 ? '<1%'
                 : '<0.1%'
       const words = share !== undefined ? '本对话' : measured !== undefined ? '本对话工作期间' : '尚未测得'
-      const asOf = now - wk.at > 30 * 60_000 ? `（截至 ${dayClock(wk.at, now)}）` : ''
+      const asOf = now - wk.at > 30 * 60_000 ? `（截至 ${dateTime(wk.at)}）` : ''
       const firstAt = view.rows[0]?.at
       const caption =
         wk.pct === undefined
-          ? `自 ${dayClock(wk.start, now)} 每周重置以来还没有读数。`
+          ? `自 ${dateTime(wk.start)} 每周重置以来还没有读数。`
           : share === undefined
-            ? `估算就绪前为粗略值：读数以整档变化，且计入同时运行的其他对话。${reset ? `较深部分是 ${dayClock(reset.at, now)} 某个对话首次看到重置时已用的 ${fmtPct(before)}。` : ''}`
+            ? `估算就绪前为粗略值：读数以整档变化，且计入同时运行的其他对话。${reset ? `较深部分是 ${dateTime(reset.at)} 某个对话首次看到重置时已用的 ${fmtPct(before)}。` : ''}`
             : !reset && firstAt !== undefined && firstAt < wk.start
-              ? `仅本周：自 ${dayClock(wk.start, now)} 重置起。`
+              ? `仅本周：自 ${dateTime(wk.start)} 重置起。`
               : undefined
       weekly = (
         <Box key="weekly" flexDirection="column" gap="xs">
-          {label('weekly-label', '每周限额', `${dayClock(wk.resets, now)} 重置`)}
+          {label('weekly-label', '每周限额', `${dateTime(wk.resets)} 重置`)}
           <Box flexDirection="row" justifyContent="space-between" alignItems="flex-end" gap="md">
             <Box flexDirection="row" alignItems="flex-end" gap="sm" flexShrink={1} minWidth={0}>
               <Text size="title" weight="semibold" tabular>
@@ -3025,7 +3015,7 @@ export const register: Register = on => {
           <Box key={row.id} flexDirection="row" justifyContent="space-between" alignItems="center" gap="md" marginTop="lg" {...(ui.flash === row.id ? { backgroundColor: LIT } : {})}>
             <Box flexDirection="row" flexGrow={1} flexShrink={1} minWidth={0}>
               <Text size="caption" dimColor wrap="truncate-end">
-                {clock(row.at)} · {row.prompt}
+                {dateTime(row.at)} · {row.prompt}
               </Text>
             </Box>
             <Box flexDirection="row" alignItems="center" gap="sm" flexShrink={0}>
@@ -3045,7 +3035,7 @@ export const register: Register = on => {
       // The model that actually ran this exchange, on every row, independent of
       // the price table chosen above. Kept near the front so a truncated meta
       // line (narrow pane) still shows it.
-      const meta = [`#${row.n}`, clock(row.at), shortModel(row.model), origin, row.open ? '进行中' : row.live ? '实时' : ''].filter(Boolean).join(' · ')
+      const meta = [`#${row.n}`, dateTime(row.at), shortModel(row.model), origin, row.open ? '进行中' : row.live ? '实时' : ''].filter(Boolean).join(' · ')
       const weekly = weeklyShare(row, calib)
       const lapse = lapseWords(row)
       const cold = coldWords(row, ttl)
@@ -3205,7 +3195,7 @@ export const register: Register = on => {
               超过该年份面板会提示，可用 node plugins/token-meter/scripts/fetch-holidays.mjs 刷新。
             </Text>
             <Text size="caption" dimColor>
-              {weeklyNote(calib, now)}
+              {weeklyNote(calib)}
             </Text>
             <Text size="caption" dimColor>
               当用量统计看不到的东西也在使用你的账户时，估算会偏高：claude.ai、手机、另一台电脑，或这台电脑上尚未加载此版本用量统计的对话（在那里运行 /reload-plugins）。每条消息实测的变化在其详情中。

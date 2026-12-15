@@ -107,7 +107,7 @@ After installing, run `/token-meter` to open the pane. For a first look at the f
 - **Readout time range & list filters**: single day on the calendar, date range (cross-month), hours within a day, "this month" shortcut; each list has its own independent time bar.
 - **Workspace totals**: local directory tree (subdirectories and git worktrees) aggregated per session, with resumed / forked sessions deduplicated.
 - **Weekly limit**: this week's usage, reset time, split by conversation.
-- **Status bar & toasts**: a line above the input, a line under each reply, cache-expiry toast.
+- **Status bar & toasts**: the cache countdown and next-message prediction above the input; a line under each reply that reports this message's input / output / total in both money and tokens, plus what lapsed caches cost (the fine print stays in the pane); a cache-expiry toast.
 - **CLI report**: terminal table and HTML page; reads local transcripts only.
 
 ---

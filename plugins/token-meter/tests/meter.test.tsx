@@ -208,8 +208,9 @@ test('a turn a background task started after the cache lapsed is not blamed on y
   await $.turn.start({ text: note, turnId: 't2' })
   await runStep($ as never, 't2', 0)
   const done = (await $.turn.complete({ answer: 'reviewed', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer', usage: COLD })) as { text: string }
-  expect(done.text).toMatch(/Claude 上次请求 3小时 后/)
-  expect(/离开/.test(done.text)).toBe(false)
+  // The notice line keeps to the message's numbers; who woke Claude is in the pane's details.
+  expect(done.text).toMatch(/^本条用量：输入 ¥/)
+  expect(/离开|Claude 上次请求/.test(done.text)).toBe(false)
   await clock.advance(1_500)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -282,7 +283,7 @@ test('an agent still working after its message was read from the transcript is n
     // drain
   }
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 2_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/输出 ¥[0-9.]+（1 次请求 · /)
+  expect(done.text).toMatch(/输出 ¥[0-9.]+ \/ [\d.]+k tokens/)
   expect(/代理/.test(done.text)).toBe(false)
 
   // Until the next read, the pane shows the agent's step on a row of its own, never running.
@@ -320,7 +321,8 @@ test('an agent a later message resumes is counted in that message', async ($, on
   await runStep($ as never, 't2', 0)
   await agentStep('g1')
   const done = (await $.turn.complete({ answer: 'ok', durationMs: 1_000, isAborted: false, turnId: 't2', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/1 次请求 · 1 次来自 1 个代理/)
+  // The resumed agent's 900 output tokens are counted in this message's output (1.5k + 0.9k).
+  expect(done.text).toMatch(/输出 (≈)?¥[0-9.]+ \/ (≈)?2\.4k tokens/)
 })
 
 test('a usage line is shown beneath each answer, and can be turned off', async ($, on) => {
@@ -331,9 +333,12 @@ test('a usage line is shown beneath each answer, and can be turned off', async (
   await $.turn.start({ text: 'hello', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'hi', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: WARM })) as { text: string }
-  expect(done.text).toMatch(/^用量：输入 ¥/)
-  expect(done.text).toMatch(/输出 ¥/)
-  expect(done.text).toMatch(/每周 \+0\.2%/)
+  expect(done.text).toMatch(/^本条用量：输入 ¥/)
+  expect(done.text).toMatch(/输入 ¥[0-9.]+ \/ [\d.]+k tokens/)
+  expect(done.text).toMatch(/输出 ¥[0-9.]+ \/ [\d.]+k tokens/)
+  expect(done.text).toMatch(/合计 ¥[0-9.]+ \/ [\d.]+k tokens/)
+  // The fine print belongs to the pane, not to this one line.
+  expect(/每周|套餐|次请求|重写/.test(done.text)).toBe(false)
 
   await $.command.run({ command: 'token-meter', args: 'notes-off' } as never)
   await clock.advance(1_000)
@@ -425,7 +430,7 @@ function chatAt(on: On, sessionId: string) {
   on('ui.log', () => ({ value: undefined }))
 }
 
-test('the weekly share shows on the pane and under the answer, from what all five chats here spent', async ($, on) => {
+test('the weekly share shows on the pane, while the notice line keeps to the message numbers', async ($, on) => {
   const clock = mock.clock(on, { now: NOW })
   engine(on, [BIG], [AT_45])
   chatAt(on, 'sess-own')
@@ -436,8 +441,10 @@ test('the weekly share shows on the pane and under the answer, from what all fiv
   await $.turn.start({ text: 'Rewrite the parser', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'done', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: BIG })) as { text: string }
-  // $2.70 at 0.1 points a dollar. Dividing by this chat's own $8 would make it 1.4%.
-  expect(done.text).toMatch(/· 每周 ≈0\.27% · 套餐（全部会话[^）]*）：每周 \+0%/)
+  // The $2.70 message and its weekly ≈0.27% share live in the pane now; the
+  // notice line under the answer keeps to the message's own numbers.
+  expect(done.text).toMatch(/^本条用量：输入 ¥.* · 输出 ¥.* · 合计 ¥/)
+  expect(/每周|套餐/.test(done.text)).toBe(false)
 
   for (const surface of ['desktop', 'terminal'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
@@ -511,7 +518,7 @@ test('until the weekly window has stepped up a few points, a row shows the measu
   await $.turn.start({ text: 'Rewrite the parser', turnId: 't1' })
   await runStep($ as never, 't1', 0)
   const done = (await $.turn.complete({ answer: 'done', durationMs: 1_000, isAborted: false, turnId: 't1', reason: 'answer', usage: BIG })) as { text: string }
-  expect(/每周 ≈/.test(done.text)).toBe(false)
+  expect(/每周|套餐|次请求/.test(done.text)).toBe(false)
 
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // The reading didn't move while the message ran: under one step, and no estimate.
@@ -812,6 +819,9 @@ test('both lists show everything by default and page instead of cutting off at 2
   expect(await ui.find({ key: 'msg-all' })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /^列出 25 条 · 全部$/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '第 1 / 2 页 · 共 25 条消息' })).toBeDefined()
+  // Every row shows a full local date and time to the minute, never a weekday.
+  expect(await ui.find({ type: 'Text', text: /#\d+ · \d{4}-\d{2}-\d{2} \d{2}:\d{2} · / })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /周[一二三四五六日] \d{1,2}:\d{2}/ })).toBeUndefined()
   // Newest first: the first page holds p24 but not the oldest p0. The chart
   // also names every message, so each row's own button is the reliable check.
   expect(await ui.find({ key: 'toggle-full-p24' })).toBeDefined()
@@ -1077,6 +1087,8 @@ test('the workspace list still shows every session when the filter hits no day',
   // "no records" hint is drawn next to a list that never changed.
   expect((await ui.find({ key: 'ws-t-all' }))?.props.label).toBe('[全部]')
   expect(await ui.find({ type: 'Text', text: /本时段没有记录/ })).toBeUndefined()
+  // Session rows carry the same full date and time, no weekday.
+  expect(await ui.find({ type: 'Text', text: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2} · 共 \d+ 条消息/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /示例会话：改首页文案/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /示例会话：续聊分支/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /0\.80M tokens/ })).toBeDefined()
